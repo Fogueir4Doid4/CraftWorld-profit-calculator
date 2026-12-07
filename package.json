@@ -1,0 +1,13 @@
+{
+  "name": "craft-world-profit-calculator",
+  "version": "2.7.0-beta",
+  "private": true,
+  "description": "Simulador histórico de custos e margens de produção em Craft World.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/run-tests.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

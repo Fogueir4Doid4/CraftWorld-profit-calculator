@@ -1,0 +1,1196 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Craft World Profit Calculator</title>
+  <meta name="description" content="Simulador histórico de lucro por fábrica para Craft World, com preços fictícios para demonstração.">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <div class="container">
+    <div class="topbar clean-topbar">
+      <div class="topbar-head">
+        <div>
+          <h1>Craft World <span>Profit Calculator</span></h1>
+          <p class="compact-help-line">Simule margens de produção por fábrica <span class="help-tip" tabindex="0">?<span class="help-box">Ajuste níveis, mastery, workshop, workers %, fábricas e favoritos nas tabelas. Perfis salvam todos esses dados e as configurações da Matriz de Fábricas.</span></span></p>
+        </div>
+        <div class="top-actions">
+          <button id="refreshBtn" type="button" hidden>Atualizar preços</button>
+          <button id="toggleDiagBtn" class="btn-muted">Diagnóstico</button><span class="help-tip" tabindex="0">?<span class="help-box">Mostra dados técnicos de atualização, pools ausentes e erros.</span></span>
+        </div>
+      </div>
+
+      <p class="data-notice" id="dataNotice">Demonstração com preços fictícios · regras históricas da Beta 2.7</p>
+      <nav class="app-nav" aria-label="Calculadoras">
+        <button id="tabTablesBtn" class="nav-btn active" type="button" data-tab="tables" aria-pressed="true">Tabelas de Lucro</button>
+      </nav>
+
+      <div class="status-row status-row-primary">
+        <div class="status-pill profile-status"><img id="activeProfileAvatar" class="profile-avatar" src="./profile_avatars/profile.png" alt=""> Perfil: <strong id="activeProfileLabel">nenhum</strong></div>
+        <div class="status-pill"><span id="statusDot" class="dot"></span> <strong id="statusText" role="status">Carregando</strong></div>
+        <div class="status-pill coin-status"><img class="ui-coin" src="./ui_assets/coin.png" alt="COIN"> COIN/USD: <strong id="coinUsd">--</strong></div>
+        <div class="status-pill" id="lastUpdateStatus" hidden>Última atualização: <strong id="lastUpdate">--</strong></div>
+        <div class="status-pill hidden"><strong id="sourcePrice">--</strong><strong id="okCount">--</strong></div>
+        <label class="status-pill"><input id="globalDoubleBoost" type="checkbox"> 2x geral <span class="help-tip" tabindex="0">?<span class="help-box">Dobra a velocidade dos tokens das tabelas, exceto o token EARTH, que tem boost próprio na linha dele.</span></span></label>
+      </div>
+
+
+      <div class="settings-panel profile-panel" id="tableProfilePanel">
+        <label class="mini-label">Perfil <span class="help-tip" tabindex="0">?<span class="help-box">Salva níveis, mastery, workshop, workers, fábricas, favoritos, boosts 2x, taxas da tabela e Matriz de Fábricas.</span></span>
+          <input id="profileName" type="text" placeholder="nome do perfil">
+          <button id="saveProfileBtn" class="btn-muted" type="button">Salvar</button>
+        </label>
+        <label class="mini-label">
+          <select id="profileSelect" class="small-select" aria-label="Perfis salvos"></select>
+          <button id="loadProfileBtn" class="btn-muted" type="button">Carregar</button>
+          <button id="deleteProfileBtn" class="btn-muted" type="button">Excluir</button>
+        </label>
+        <button id="resetSettingsBtn" class="btn-muted" type="button">Restaurar ajustes</button>
+      </div>
+    </div>
+
+    <main id="tab-tables" class="tab-panel active" data-tab-panel="tables">
+      <section id="diagPanel" class="section-card hidden">
+        <div class="section-header"><div><h2 class="section-title">Diagnóstico</h2></div><div class="badge">debug</div></div>
+        <pre id="diagnostic" class="diagnostic">--</pre>
+      </section>
+
+      <div id="tables-root"></div>
+
+    </main>
+
+
+
+    <footer class="copyright">Projeto independente de Fogueir4Doid4 · Beta 2.7</footer>
+  </div>
+
+  <script src="./data.js"></script>
+  <script src="./economy.js"></script>
+  <script src="./demo-prices.js"></script>
+  <script>
+  "use strict";
+
+  // ── Config ──────────────────────────────────────────────────────────────────
+  const CONFIG = {
+    refreshMs: 1800000,
+    levelKey: "craftworld.local.factoryLevels.v2",
+    boostKey: "craftworld.local.speedBoosts.v1",
+    masteryKey: "craftworld.local.masteryLevels.v2",
+    workshopKey: "craftworld.local.workshopStars.v2",
+    globalBoostKey: "craftworld.local.globalDoubleBoost.v1",
+    earthBoostKey: "craftworld.local.earthDoubleBoost.v1",
+    earthTokenBoostKey: "craftworld.local.earthTokenDoubleBoost.v1",
+    waterBoostKey: "craftworld.local.waterDoubleBoost.v1",
+    fireBoostKey: "craftworld.local.fireDoubleBoost.v1",
+    profileKey: "craftworld.local.profiles.v1",
+    personalKey: "craftworld.local.personalSetup.v1",
+    activeTabKey: "craftworld.local.activeTab.v1",
+    activeProfileKey: "craftworld.local.activeProfile.v1",
+    watchlistKey: "craftworld.local.watchlist.v1",
+    factoryCountKey: "craftworld.local.factoryCount.v1",
+    matrixConfigKey: "craftworld.advanced.matrix.v1",
+    profileVersion: "beta2.0.0"
+  };
+
+  const LIVE_MARKET = new URLSearchParams(window.location?.search).get("market") === "live";
+  const BASE_RESOURCES = new Set(["EARTH", "WATER", "FIRE"]);
+  const DATA = window.CW_DATA;
+  const CATEGORIES = DATA.categories, RESOURCES = DATA.resources, RECIPES = DATA.recipes;
+  const RAWR_SYMBOL_ORDER = Object.keys(RESOURCES || {});
+  function rawrOrderIndex(symbol) { const i = RAWR_SYMBOL_ORDER.indexOf(symbol); return i < 0 ? 9999 : i; }
+  function rawrSymbolSort(a, b) { return rawrOrderIndex(a) - rawrOrderIndex(b) || String(a).localeCompare(String(b)); }
+
+  // Economy delegates to shared module
+  function advancedBuySlippageRate()  { return window.CW_ECONOMY.buyRate(); }
+  function advancedSellSlippageRate() { return window.CW_ECONOMY.sellRate(); }
+  function advancedEconomy()          { return window.CW_ECONOMY.get(); }
+  function saveAdvancedEconomy(next)  { return window.CW_ECONOMY.save(next); }
+  function fixedVoyaFeePct()          { return window.CW_ECONOMY?.VOYA_FEE_PCT ?? 2.5; }
+  function pctLabel(v) { const x = n(v) ?? 0; return x.toFixed(2).replace(/\.00$/,"") + "%"; }
+  function feeBreakdownText(enabled, slippagePct) {
+    const slip = Math.max(0, n(slippagePct) ?? 0);
+    const total = fixedVoyaFeePct() + slip;
+    return enabled ? `ON ${pctLabel(total)} (${pctLabel(fixedVoyaFeePct())} Voya + ${pctLabel(slip)} slip)` : `OFF (${pctLabel(fixedVoyaFeePct())} Voya + ${pctLabel(slip)} slip se ligado)`;
+  }
+  function advancedBuySlippageText()  { const e = advancedEconomy(); return feeBreakdownText(e.buySlippageEnabled, e.buySlippagePct); }
+  function advancedSellSlippageText() { const e = advancedEconomy(); return feeBreakdownText(e.sellSlippageEnabled, e.sellSlippagePct); }
+
+  // ── Constants ────────────────────────────────────────────────────────────────
+  const ICON_BASE_URL = "./resource_icons/";
+  const UI_ICONS = { coin: "./ui_assets/coin.png", mastery: "./ui_assets/mastery.png", workshop: "./ui_assets/workshop.png", workerBoost: "./ui_assets/workers.png" };
+  const LOGIC_NOTICE = "Mastery e Workshop da personalização são globais por token; Workers % continua por sessão/bloco.";
+  const MASTERY_REDUCTION_PCT = [0, 2.0, 2.9, 3.3, 3.7, 4.2, 4.4, 4.6, 4.8, 5.0, 5.2];
+  const WORKSHOP_VALUES = [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
+  const WORKSHOP_SPEED_BONUS = {
+    fast:  {0:0,0.5:11.11,1:23.46,1.5:35.14,2:47.06,2.5:58.73,3:69.49,3.5:73.57,4:85.19,4.5:92.31,5:100},
+    mid:   {0:0,0.5:9.89,1:20.48,1.5:29.87,2:38.89,2.5:47.06,3:53.85,3.5:61.29,4:69.49,4.5:75.44,5:81.82},
+    slow:  {0:0,0.5:8.7,1:17.65,1.5:25,2:31.58,2.5:38.89,3:44.93,3.5:51.52,4:56.25,4.5:61.29,5:66.67},
+    epic:  {0:0,0.5:7.53,1:14.49,1.5:21.25,2:28.218,2.5:33.33,3:36.99,3.5:40.85,4:44.93,4.5:49.25,5:53.85}
+  };
+  const WORKSHOP_GROUP_BY_TOKEN = {
+    MUD:"fast",CLAY:"fast",SAND:"fast",
+    COPPER:"mid",SEAWATER:"mid",HEAT:"mid",ALGAE:"mid",LAVA:"mid",CERAMICS:"mid",STEEL:"mid",OXYGEN:"mid",GLASS:"mid",
+    GAS:"slow",STONE:"slow",STEAM:"slow",SCREWS:"slow",FUEL:"slow",CEMENT:"slow",OIL:"slow",ACID:"slow",SULFUR:"slow",
+    PLASTICS:"epic",FIBERGLASS:"epic",ENERGY:"epic",HYDROGEN:"epic",DYNAMITE:"epic"
+  };
+
+  // ── State ────────────────────────────────────────────────────────────────────
+  const state = {
+    prices: {}, api: null, timer: null,
+    levels: loadObject(CONFIG.levelKey),
+    boosts: loadObject(CONFIG.boostKey),
+    mastery: loadObject(CONFIG.masteryKey),
+    workshop: loadObject(CONFIG.workshopKey),
+    globalDouble: loadBool(CONFIG.globalBoostKey),
+    earthDouble: false,
+    earthTokenDouble: loadBool(CONFIG.earthTokenBoostKey),
+    waterDouble: false,
+    fireDouble: false,
+    watchlist: loadObject(CONFIG.watchlistKey),
+    personal: loadObject(CONFIG.personalKey),
+    factoryCount: loadObject(CONFIG.factoryCountKey),
+    activeTree: localStorage.getItem("craftworld.local.activeCustomTree.v1") || "earth"
+  };
+  let calcScope = "table";
+  let activeFilter = "all";
+
+  // ── Helpers ──────────────────────────────────────────────────────────────────
+  const $ = id => document.getElementById(id);
+  function n(v) { const x = Number(v); return v != null && v !== "" && Number.isFinite(x) ? x : null; }
+  function esc(v) { return String(v ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#039;"); }
+  function infoTip(text) { return `<span class="help-tip" tabindex="0">?<span class="help-box">${esc(text)}</span></span>`; }
+  function sig3(v) { const x = n(v); if(x === null) return "--"; if(x === 0) return "0"; const ax = Math.abs(x); if(ax >= 1e9) return (x/1e9).toPrecision(3).replace(/\.0+(?=[A-Z]?$)/,"")+"B"; if(ax >= 1e6) return (x/1e6).toPrecision(3).replace(/\.0+(?=[A-Z]?$)/,"")+"M"; if(ax >= 1e3) return (x/1e3).toPrecision(3).replace(/\.0+(?=[A-Z]?$)/,"")+"K"; const digits = Math.max(0, 3 - Math.floor(Math.log10(ax)) - 1); return x.toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:Math.min(8,digits)}); }
+  function fCoin(v) { return sig3(v); }
+  function fPowerCost(v) { const x = n(v); if(x === null) return "--"; return x.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }); }
+  function fPrice(v) { const x = n(v); if(x === null) return "--"; return Number(x).toFixed(5); }
+  function fUsd(v) { const x = n(v); return x === null ? "--" : "$" + sig3(x); }
+  function coinAmount(v, label="COIN") { const x = n(v); if(x === null) return "--"; return `<span class="coin-amount"><img class="coin-inline" src="${UI_ICONS.coin}" alt="COIN">${fCoin(x)} ${esc(label)}</span>`; }
+  function coinAmountPrice(v, label="COIN") { const x = n(v); if(x === null) return "--"; return `<span class="coin-amount"><img class="coin-inline" src="${UI_ICONS.coin}" alt="COIN">${fPrice(x)} ${esc(label)}</span>`; }
+  function fCoinUsd(v) { const x = n(v); const usd = n(state.api?.coinUsd); if(x === null) return "--"; const usdPart = usd === null ? "--" : fUsd(x*usd); return `${coinAmount(x,"COIN")}<br><small>${usdPart}</small>`; }
+  function fCoinUsdHr(v) { const x = n(v); const usd = n(state.api?.coinUsd); if(x === null) return "--"; const usdPart = usd === null ? "--" : fUsd(x*usd); return `${coinAmount(x,"COIN/hr")}<br><small>${usdPart}/hr</small>`; }
+  function fPct(v) { const x = n(v); return x === null ? "--" : `${x >= 0 ? "+" : ""}${sig3(x)}%`; }
+  function fVol(v) { return sig3(v); }
+  function fTime(sec) { sec = n(sec); if(sec === null) return "--"; sec = Math.round(sec); const d=Math.floor(sec/86400),h=Math.floor((sec%86400)/3600),m=Math.floor((sec%3600)/60),s=sec%60; if(d) return `${d}d ${h}h`; if(h) return `${h}h ${m}m`; if(m) return `${m}m ${s}s`; return `${s}s`; }
+  function cls(v) { const x = n(v); if(x === null) return "num-muted"; if(x > 0) return "num-green"; if(x < 0) return "num-red"; return "num-white"; }
+  function rawrCls(v) { const x = n(v); if(x === null) return "rawr-muted"; if(x > 0) return "rawr-pos"; if(x < 0) return "rawr-neg"; return "rawr-neutral"; }
+  function clampInt(v, min, max) { const x = Math.floor(Number(v)); if(!Number.isFinite(x)) return min; return Math.max(min, Math.min(max, x)); }
+  function setStatus(k, t) { const d = $("statusDot"), txt = $("statusText"); if(!d || !txt) return; d.className = "dot"; if(k === "ok") d.classList.add("ok"); if(k === "err") d.classList.add("err"); txt.textContent = t; }
+  function loadObject(key) { try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; } }
+  function saveObject(key, obj) { localStorage.setItem(key, JSON.stringify(obj)); }
+  function loadBool(key) { return localStorage.getItem(key) === "1"; }
+  function saveBool(key, val) { localStorage.setItem(key, val ? "1" : "0"); }
+  function saveLevels()   { saveObject(CONFIG.levelKey, state.levels); }
+  function saveBoosts()   { saveObject(CONFIG.boostKey, state.boosts); }
+  function saveMastery()  { saveObject(CONFIG.masteryKey, state.mastery); }
+  function saveWorkshop() { saveObject(CONFIG.workshopKey, state.workshop); }
+  function savePersonal() { saveObject(CONFIG.personalKey, state.personal); localStorage.setItem("craftworld.local.activeCustomTree.v1", state.activeTree || "earth"); }
+  function saveWatchlist(){ saveObject(CONFIG.watchlistKey, state.watchlist); }
+  function saveDoubleBoosts() {
+    saveBool(CONFIG.globalBoostKey, state.globalDouble);
+    saveBool(CONFIG.earthTokenBoostKey, state.earthTokenDouble);
+    state.earthDouble = false;
+    state.waterDouble = false;
+    state.fireDouble = false;
+    localStorage.removeItem(CONFIG.earthBoostKey);
+    localStorage.removeItem(CONFIG.waterBoostKey);
+    localStorage.removeItem(CONFIG.fireBoostKey);
+  }
+
+  function personalBlockKey() { return (typeof CUSTOM_TABS !== "undefined" && CUSTOM_TABS.some(tab => tab.key === state.activeTree)) ? state.activeTree : "earth"; }
+  function ensurePersonalBlock(key = personalBlockKey()) {
+    const personal = ensurePersonal();
+    const block = personal.blocks[key] && typeof personal.blocks[key] === "object" ? personal.blocks[key] : {};
+    if(!block.boosts || typeof block.boosts !== "object") block.boosts = {};
+    if(typeof block.globalDouble !== "boolean") block.globalDouble = false;
+    block.earthDouble = false;
+    if(typeof block.earthTokenDouble !== "boolean") block.earthTokenDouble = false;
+    block.waterDouble = false;
+    block.fireDouble = false;
+    personal.blocks[key] = block;
+    return block;
+  }
+
+  function migratePersonalTokenBonuses(personal) {
+    personal.mastery = personal.mastery && typeof personal.mastery === "object" ? personal.mastery : {};
+    personal.workshop = personal.workshop && typeof personal.workshop === "object" ? personal.workshop : {};
+    for(const block of Object.values(personal.blocks || {})) {
+      if(block && typeof block === "object") {
+        for(const [symbol, value] of Object.entries(block.mastery || {})) {
+          const current = clampInt(personal.mastery[symbol] ?? 0, 0, 10);
+          personal.mastery[symbol] = Math.max(current, clampInt(value, 0, 10));
+        }
+        for(const [symbol, value] of Object.entries(block.workshop || {})) {
+          const current = workshopStarsFromValue(personal.workshop[symbol] ?? 0);
+          personal.workshop[symbol] = Math.max(current, workshopStarsFromValue(value));
+        }
+        delete block.mastery; delete block.workshop;
+      }
+    }
+    return personal;
+  }
+  function ensurePersonalTokenBonuses() { const personal = ensurePersonal(); return migratePersonalTokenBonuses(personal); }
+  function withCalcScope(scope, fn) { const previous = calcScope; calcScope = scope; try { return fn(); } finally { calcScope = previous; } }
+  function bonusStore() { return calcScope === "personal" ? ensurePersonalBlock() : state; }
+  function resourceBlock(symbol) { const cat = RESOURCES[symbol]?.category; return ["earth", "water", "fire"].includes(cat) ? cat : null; }
+  function currentGlobalDouble() { return calcScope === "personal" ? !!ensurePersonalBlock().globalDouble : !!state.globalDouble; }
+  function currentBlockDouble(block) { return false; }
+  function currentEarthDouble() { return currentBlockDouble("earth"); }
+  function currentEarthTokenDouble() { return calcScope === "personal" ? !!ensurePersonalBlock().earthTokenDouble : !!state.earthTokenDouble; }
+  function currentWaterDouble() { return currentBlockDouble("water"); }
+  function currentFireDouble()  { return currentBlockDouble("fire"); }
+  function currentDoubleBoostActive(symbol) { if(symbol === "EARTH") return currentEarthTokenDouble(); return !!currentGlobalDouble(); }
+  function workerCount(symbol) { return clampInt(state.personal?.workers?.[symbol] ?? 0, 0, 99); }
+
+  // ── Recipe helpers ────────────────────────────────────────────────────────────
+  function recipeForLevel(symbol, level) {
+    const list = RECIPES[symbol] || [];
+    if(!list.length) return null;
+    const wanted = Number(level || state.levels[symbol] || list[0].level);
+    return list.find(r => Number(r.level) === wanted) || list[0];
+  }
+  function recipeFor(symbol) {
+    return recipeForLevel(symbol, state.levels[symbol] || RECIPES[symbol]?.[0]?.level || 1);
+  }
+
+  // ── Prices ───────────────────────────────────────────────────────────────────
+  function price(symbol) { return state.prices[symbol]?.tokenCoin ?? null; }
+  function netSellValue(v) { const x = n(v); return x === null ? null : x * (1 - advancedSellSlippageRate()); }
+  function grossBuyCost(v) { const x = n(v); return x === null ? null : x * (1 + advancedBuySlippageRate()); }
+
+  // ── Bonus getters ─────────────────────────────────────────────────────────────
+  function customBoostPct(symbol) {
+    if(BASE_RESOURCES.has(symbol)) return 0;
+    const store = bonusStore();
+    return clampInt((store.boosts || {})[symbol] ?? 0, 0, 400);
+  }
+  function masteryLevel(symbol) {
+    if(BASE_RESOURCES.has(symbol)) return 0;
+    const store = calcScope === "personal" ? ensurePersonalTokenBonuses() : state;
+    return clampInt((store.mastery || {})[symbol] ?? 0, 0, 10);
+  }
+  function masteryReductionPct(symbol) { return MASTERY_REDUCTION_PCT[masteryLevel(symbol)] || 0; }
+  function masteryMultiplier(symbol)   { return Math.max(0, 1 - masteryReductionPct(symbol)/100); }
+  function workshopStarsFromValue(value) { const raw = Number(value); const rounded = Math.round((Number.isFinite(raw) ? raw : 0) * 2) / 2; return Math.max(0, Math.min(5, rounded)); }
+  function workshopStars(symbol) {
+    if(!WORKSHOP_GROUP_BY_TOKEN[symbol]) return 0;
+    const store = calcScope === "personal" ? ensurePersonalTokenBonuses() : state;
+    return workshopStarsFromValue((store.workshop || {})[symbol] ?? 0);
+  }
+  function workshopBonusPct(symbol)    { const group = WORKSHOP_GROUP_BY_TOKEN[symbol]; if(!group) return 0; return (WORKSHOP_SPEED_BONUS[group] || {})[workshopStars(symbol)] || 0; }
+  function workshopMultiplier(symbol)  { return 1 + workshopBonusPct(symbol)/100; }
+  function speedMultiplier(symbol)     { let mult = currentDoubleBoostActive(symbol) ? 2 : 1; if(!BASE_RESOURCES.has(symbol)) mult *= 1 + customBoostPct(symbol)/100; mult *= workshopMultiplier(symbol); return mult; }
+  function cycleSeconds(symbol, recipe){ const sec = n(recipe?.seconds); if(symbol === "EARTH" && (sec === null || sec <= 0)) return 15; return sec; }
+  function effectiveSeconds(symbol, recipe) { const sec = cycleSeconds(symbol, recipe); if(sec === null) return null; return sec / speedMultiplier(symbol); }
+
+  // ── Energy via CW_ECONOMY ─────────────────────────────────────────────────────
+  function energyCostLevel(symbol, levelOverride=null) {
+    const list = RECIPES[symbol] || [];
+    return Number(levelOverride ?? state.levels[symbol] ?? list[0]?.level ?? 1);
+  }
+  function energyLevelData(symbol, levelOverride=null) {
+    const level = energyCostLevel(symbol, levelOverride);
+    const ebl = DATA.advanced?.energyByLevel || {};
+    return ebl[symbol]?.[level] || ebl[symbol]?.[String(level)] || null;
+  }
+  function powerPerCycle(symbol, levelOverride=null) {
+    if(BASE_RESOURCES.has(symbol)) return 0;
+    const lvData = energyLevelData(symbol, levelOverride);
+    if(lvData) return Math.max(0, Number(lvData.powerPerCycle) || 0);
+    const fallbackCfg = DATA.advanced?.energyBySymbol?.[symbol] || {};
+    return Math.max(0, Number(fallbackCfg.powerPerCycle) || 0);
+  }
+  function powerPerHour(symbol, effSec, levelOverride=null) {
+    const sec = Number(effSec) || 0;
+    if(BASE_RESOURCES.has(symbol) || sec <= 0) return 0;
+    return powerPerCycle(symbol, levelOverride) * 3600 / sec;
+  }
+  function energyCostPerCycle(symbol, levelOverride=null) {
+    if(BASE_RESOURCES.has(symbol)) return 0;
+    const level = energyCostLevel(symbol, levelOverride);
+    const ebl = DATA.advanced?.energyByLevel;
+    return window.CW_ECONOMY.energyCostPerCycle(symbol, level, ebl);
+  }
+  function energyCostPerHour(symbol, effSec, levelOverride=null) {
+    if(BASE_RESOURCES.has(symbol)) return 0;
+    const level = energyCostLevel(symbol, levelOverride);
+    const ebl = DATA.advanced?.energyByLevel;
+    return window.CW_ECONOMY.energyCostPerHour(symbol, level, effSec, ebl);
+  }
+
+  // ── Upgrade Requirements ──────────────────────────────────────────────────────
+  function upgradeRequirements(symbol, fromLevel, toLevel) {
+    const uc = DATA.advanced?.upgradeCostByLevel?.[symbol] || {};
+    const result = { resources: {}, totalCoinCost: 0 };
+    for(let lv = fromLevel; lv < toLevel; lv++) {
+      const entry = uc[lv] || uc[String(lv)];
+      if(!entry) continue;
+      const costSym = entry.costSymbol;
+      const costAmt = Number(entry.costAmount) || 0;
+      if(costSym && costAmt > 0) {
+        result.resources[costSym] = (result.resources[costSym] || 0) + costAmt;
+        const p = state.prices[costSym]?.tokenCoin;
+        if(p) result.totalCoinCost += costAmt * p;
+      }
+    }
+    return result;
+  }
+
+  // ── Row model ─────────────────────────────────────────────────────────────────
+  function inputValue(recipe, producerSymbol) {
+    if(!recipe || !recipe.inputs?.length) return 0;
+    let total = 0;
+    for(const inp of recipe.inputs) {
+      const p = n(price(inp.symbol));
+      if(p === null) return null;
+      total += p * Number(inp.amount || 0);
+    }
+    return total * masteryMultiplier(producerSymbol);
+  }
+  function inputNote(recipe) { if(!recipe || !recipe.inputs?.length) return "Free"; return recipe.inputs.map(i => `${fCoin(i.amount)} ${i.symbol}`).join(" + "); }
+
+  function rowModelFromRecipe(symbol, recipe) {
+    const meta = RESOURCES[symbol] || {};
+    const p = state.prices[symbol] || {};
+    const outAmt = n(recipe?.output);
+    const unitPrice = n(p.tokenCoin);
+    const outputGross = (unitPrice !== null && outAmt !== null) ? unitPrice * outAmt : null;
+    const outputTotal = netSellValue(outputGross);
+    const isEarth = symbol === "EARTH";
+    const rawInputsTotal = isEarth ? 0 : inputValue(recipe, symbol);
+    const inputsTotal = rawInputsTotal === null ? null : grossBuyCost(rawInputsTotal);
+    const effSec = effectiveSeconds(symbol, recipe);
+    const recipeLevel = Number(recipe?.level ?? state.levels[symbol] ?? RECIPES[symbol]?.[0]?.level ?? 1);
+    const powerCycle = powerPerCycle(symbol, recipeLevel);
+    const powerHr = powerPerHour(symbol, effSec, recipeLevel);
+    const energyCostCycle = energyCostPerCycle(symbol, recipeLevel);
+    const energyCostHr = energyCostPerHour(symbol, effSec, recipeLevel);
+    const totalCycleCost = inputsTotal !== null ? inputsTotal + energyCostCycle : null;
+    const costUnit = (totalCycleCost !== null && outAmt) ? totalCycleCost / outAmt : null;
+    const revenueUnit = (outputTotal !== null && outAmt) ? outputTotal / outAmt : null;
+    const profitUnit = (revenueUnit !== null && costUnit !== null) ? revenueUnit - costUnit : null;
+    const profitHr = (outputTotal !== null && inputsTotal !== null && effSec && effSec > 0) ? (outputTotal - inputsTotal - energyCostCycle) * 3600 / effSec : null;
+    let decision = { text: "--", kind: "base" };
+    if(isEarth) { decision = { text: unitPrice === null ? "SEM PREÇO" : "COMPENSA PRODUZIR", kind: unitPrice === null ? "base" : "make" }; }
+    else if(recipe && recipe.inputs?.length) {
+      if(outputTotal === null || inputsTotal === null) decision = { text: "SEM PREÇO", kind: "base" };
+      else if(profitUnit < 0) decision = { text: "NÃO PRODUZIR", kind: "sell" };
+      else decision = { text: "COMPENSA PRODUZIR", kind: "make" };
+    } else decision = { text: unitPrice === null ? "SEM PREÇO" : "BASE / MINE", kind: unitPrice === null ? "base" : "make" };
+    return { symbol, meta, p, recipe, outAmt, outputGross, outputTotal, rawInputsTotal, inputsTotal, totalCycleCost, powerCycle, powerHr, energyCostCycle, energyCostHr, costUnit, revenueUnit, profitUnit, profitHr, effSec, mult: speedMultiplier(symbol), mastery: masteryLevel(symbol), workshop: workshopStars(symbol), decision };
+  }
+  function rowModel(symbol) { return rowModelFromRecipe(symbol, recipeFor(symbol)); }
+
+  // ── Select helpers ────────────────────────────────────────────────────────────
+  function levelSelect(symbol) {
+    const list = RECIPES[symbol] || [];
+    if(!list.length) return `<select disabled><option>Lv 1</option></select>`;
+    const cur = Number(state.levels[symbol] || list[0].level);
+    return `<select data-symbol="${esc(symbol)}">${list.map(r => `<option value="${r.level}" ${Number(r.level) === cur ? "selected" : ""}>Lv ${r.level}</option>`).join("")}</select>`;
+  }
+  function boostInput(symbol) {
+    if(BASE_RESOURCES.has(symbol)) return `<span class="muted">--</span>`;
+    return `<input class="boost-input" type="number" min="0" max="400" step="1" value="${customBoostPct(symbol)}" data-boost-symbol="${esc(symbol)}" title="Workers %: boost de velocidade de produção, 0 a 400%">`;
+  }
+  function masterySelect(symbol) {
+    if(BASE_RESOURCES.has(symbol)) return `<span class="muted">--</span>`;
+    const cur = masteryLevel(symbol);
+    return `<select class="small-select" data-mastery-symbol="${esc(symbol)}">${Array.from({length:11},(_,i) => `<option value="${i}" ${i===cur ? "selected":""}>M${i}</option>`).join("")}</select>`;
+  }
+  function workshopSelect(symbol) {
+    if(!WORKSHOP_GROUP_BY_TOKEN[symbol]) return `<span class="muted">--</span>`;
+    const cur = workshopStars(symbol);
+    return `<select class="star-select" data-workshop-symbol="${esc(symbol)}">${WORKSHOP_VALUES.map(v => `<option value="${v}" ${Number(v)===cur ? "selected":""}>${v}★</option>`).join("")}</select>`;
+  }
+  function boostStatus(symbol) {
+    const active = currentDoubleBoostActive(symbol);
+    const block = resourceBlock(symbol);
+    const source = symbol === "EARTH" ? "2x exclusivo do token EARTH" : (currentGlobalDouble() ? "2x geral" : (active && block ? `2x ${block}` : "sem 2x ativo"));
+    return `<span class="boost-status ${active ? "active" : "inactive"}" title="${esc(source)}">${active ? "2x ON" : "OFF"}</span>`;
+  }
+  function earthTokenBoostSwitch() {
+    return `<label class="boost-toggle earth-token-toggle" title="2x exclusivo do token EARTH; não é alterado pelo 2x geral"><input data-earth-token-boost type="checkbox" ${currentEarthTokenDouble() ? "checked" : ""}><span>${currentEarthTokenDouble() ? "2x ON" : "OFF"}</span></label>`;
+  }
+  function boostControl(symbol) { return symbol === "EARTH" ? earthTokenBoostSwitch() : boostStatus(symbol); }
+
+  // ── Icon helpers ───────────────────────────────────────────────────────────────
+  function iconSlug(symbol) { return String(symbol || "").toLowerCase(); }
+  function resourceIcon(symbol, fallback) {
+    const src = `${ICON_BASE_URL}${iconSlug(symbol)}.png`;
+    return `<span class="resource-icon"><img class="resource-icon-img" src="${esc(src)}" alt="${esc(symbol)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex'"><span class="emoji-fallback" style="display:none">${esc(fallback||'◼')}</span></span>`;
+  }
+  function uiIcon(name, label, cls="") { return `<img class="ui-mini-icon ${esc(name)}${cls?' '+cls:''}" src="${UI_ICONS[name]}" alt="${esc(label)}" title="${esc(label)}"`+ ">"; }
+  function controlShell(iconName, label, controlHtml, extraClass="") {
+    return `<div class="cell-control ${esc(extraClass)}"><span class="cell-control-icon">${uiIcon(iconName, label, 'ctrl-icon')}</span><span class="cell-control-body">${controlHtml}</span></div>`;
+  }
+  function headerChip(title, subtitle="", iconName="") {
+    return `<span class="table-head-chip ${iconName ? 'has-icon' : ''}">${iconName ? uiIcon(iconName, title, 'th-icon') : ''}<span class="table-head-copy"><strong>${esc(title)}</strong>${subtitle ? `<small>${esc(subtitle)}</small>` : ''}</span></span>`;
+  }
+  function bonusControls(symbol) {
+    return `<div class="bonus-cell"><div class="bonus-row">${uiIcon("mastery","Mastery")}${masterySelect(symbol)}</div><div class="bonus-row">${uiIcon("workshop","Workshop")}${workshopSelect(symbol)}</div><div class="bonus-row">${uiIcon("workerBoost","Worker's Boost")}${boostInput(symbol)}</div></div>`;
+  }
+
+  // ── Simple viability test: scan levels to find first profitable one ─────────
+  function renderSimpleViabilityCell(symbol) {
+    if(BASE_RESOURCES.has(symbol)) return `<span class="lc-na">BASE</span>`;
+    const list = RECIPES[symbol] || [];
+    if(!list.length) return `<span class="lc-na">--</span>`;
+    // Check current level first
+    const curLevel = Number(state.levels[symbol] || list[0]?.level || 1);
+    const r = rowModel(symbol);
+    if(r.profitHr !== null && r.profitHr > 0) {
+      return `<span class="lc-ok">✓ Lv${curLevel}</span>`;
+    }
+    // Scan all levels for first profitable
+    for(const recipe of list) {
+      const lv = Number(recipe.level);
+      if(lv <= curLevel) continue; // already checked current, skip lower/equal
+      const testR = rowModelFromRecipe(symbol, recipe);
+      if(testR && testR.profitHr !== null && testR.profitHr > 0) {
+        return `<span class="lc-ok" title="Rentável a partir do Lv${lv}">✓ Lv${lv}+</span>`;
+      }
+    }
+    return `<span class="lc-bad">✗</span>`;
+  }
+
+  // ── Rawrtools table row ───────────────────────────────────────────────────────
+  function renderRawrRow(symbol) {
+    const r = rowModel(symbol);
+    const meta = RESOURCES[symbol] || {};
+    const cat = meta.category || "special";
+    const p = state.prices[symbol] || {};
+    const isWatched = !!state.watchlist[symbol];
+    const list = RECIPES[symbol] || [];
+    const curLevel = Number(state.levels[symbol] || list[0]?.level || 1);
+    const maxLevel = list.length ? Math.max(...list.map(x => Number(x.level))) : curLevel;
+    const levelFmt = `${curLevel}/${maxLevel}`;
+    const factoryCount = Number(state.factoryCount?.[symbol] || 0);
+
+    // Δ1H badge
+    const ch1 = n(p.change1h);
+    const d1hClass = ch1 === null ? "rawr-muted" : ch1 > 0 ? "rawr-pos" : ch1 < 0 ? "rawr-neg" : "rawr-neutral";
+    const d1h = ch1 === null ? "--" : `${ch1 >= 0 ? "▲" : "▼"}${Math.abs(ch1).toFixed(2)}%`;
+
+    // Δ24H badge
+    const ch24 = n(p.change24h);
+    let d24hHtml = "--";
+    if(ch24 !== null) {
+      const d24cls = ch24 > 0 ? "pos" : ch24 < 0 ? "neg" : "zero";
+      d24hHtml = `<span class="delta-24h ${d24cls}">${ch24 >= 0 ? "▲" : "▼"}${Math.abs(ch24).toFixed(2)}%</span>`;
+    }
+
+    // PROFIT/UNIT and PROFIT/H
+    const profitUnitCls = rawrCls(r.profitUnit);
+    const profitHrCls = rawrCls(r.profitHr);
+    const profitUnitTone = r.profitUnit === null ? "neutral" : r.profitUnit > 0 ? "good" : r.profitUnit < 0 ? "bad" : "neutral";
+    const profitHrTone = r.profitHr === null ? "neutral" : r.profitHr > 0 ? "good" : r.profitHr < 0 ? "bad" : "neutral";
+    const profitUnitText = r.profitUnit === null ? "--" : `${r.profitUnit >= 0 ? "▲" : "▼"} ${fCoinUsd(Math.abs(r.profitUnit))}`;
+    const profitHrText = r.profitHr === null ? "--" : `${r.profitHr >= 0 ? "▲" : "▼"} ${fCoinUsdHr(Math.abs(r.profitHr))}`;
+
+    // POWER/H
+    const powerCostText = r.energyCostHr > 0 ? `<small>-${fPowerCost(r.energyCostHr)} COIN/h</small>` : `<small>custo --</small>`;
+    const powerHrText = BASE_RESOURCES.has(symbol) ? `<span class="rawr-muted">n/a</span>` : (r.powerHr > 0 ? `<span class="rawr-neutral">${fVol(r.powerHr)} Power/h</span><br>${powerCostText}` : `<span class="rawr-muted">--</span>`);
+
+    // PRICE
+    const priceText = p.tokenCoin ? coinAmountPrice(p.tokenCoin) : `<span class="rawr-muted">--</span>`;
+
+    const tr = document.createElement("tr");
+    tr.className = "rawr-row";
+    tr.dataset.symbol = symbol;
+    tr.dataset.cat = cat;
+    tr.innerHTML = `
+      <td>
+        <div class="rawr-resource-cell">
+          ${resourceIcon(symbol, meta.icon)}
+          <span class="rawr-resource-name">${esc(symbol)}</span>
+        </div>
+      </td>
+      <td class="${p.tokenCoin ? "rawr-neutral" : "rawr-muted"}">${priceText}</td>
+      <td class="${d1hClass}">${d1h}</td>
+      <td>${d24hHtml}</td>
+      <td class="center col-factories"><div class="factory-count-cell"><button class="fc-btn" data-fc-sym="${esc(symbol)}" data-fc-delta="-1">−</button><input class="fc-input" type="number" min="0" max="99" step="1" value="${factoryCount}" data-fc-input="${esc(symbol)}"><button class="fc-btn" data-fc-sym="${esc(symbol)}" data-fc-delta="1">+</button></div></td>
+      <td class="col-level"><div class="level-select-wrap">${levelSelect(symbol)}</div></td>
+      <td class="col-mastery">${controlShell("mastery", "Mastery", masterySelect(symbol), "control-mastery")}</td>
+      <td class="col-workers">${controlShell("workerBoost", "Workers", boostInput(symbol), "control-workers")}</td>
+      <td class="col-workshop">${controlShell("workshop", "Workshop", workshopSelect(symbol), "control-workshop")}</td>
+      <td class="col-boost">${boostControl(symbol)}</td>
+      <td class="right col-power">${powerHrText}</td>
+      <td class="right col-profit-unit ${profitUnitCls} profit-cell profit-${profitUnitTone}"><strong>${profitUnitText}</strong></td>
+      <td class="right col-profit-hour ${profitHrCls} profit-cell profit-${profitHrTone}"><strong>${profitHrText}</strong></td>
+      <td class="center"><button class="watchlist-star ${isWatched ? "active" : ""}" data-wl-symbol="${esc(symbol)}" title="${isWatched ? "Remover dos favoritos" : "Adicionar aos favoritos"}">★</button></td>
+      <td class="center logic-cell">${renderSimpleViabilityCell(symbol)}</td>
+    `;
+    return tr;
+  }
+
+  // ── Logic cell for table ───────────────────────────────────────────────────────
+  function renderTableLogicCell(symbol) {
+    const result = minimumProfitableFactoryPlan(symbol, 1, null);
+    if(result.status === "inactive") return `<div class="logic-table-card"><strong class="warn">Inativo</strong><small>Geração atual zero.</small></div>`;
+    if(result.status === "missing" || !result.plan) return `<div class="logic-table-card"><strong class="warn">Sem preço/receita</strong><small>Atualize para testar.</small></div>`;
+    const ok = result.status === "make";
+    const route = logicRouteText(result, symbol);
+    return `<div class="logic-table-card"><strong class="${ok ? "make" : "bad"}">${ok ? `Lv ${result.level}+ compensa` : "Não compensa"}</strong><small>${esc(route)}</small><small class="${cls(result.profitHrEconomic)}">Econ: ${fCoin(result.profitHrEconomic)}/h</small></div>`;
+  }
+
+  // ── Render rawrtools table ────────────────────────────────────────────────────
+  function render() {
+    const root = $("tables-root");
+    if(!root) return;
+    withCalcScope("table", () => {
+      // Mantém a mesma ordem visual do RawrTools/data.js: EARTH, WATER, FIRE e depois a cadeia de crafts.
+      const allSymbols = Object.keys(RESOURCES).sort(rawrSymbolSort);
+
+      // Compute category summaries
+      const catTotals = {};
+      for(const sym of allSymbols) {
+        const cat = RESOURCES[sym]?.category || "special";
+        if(!catTotals[cat]) catTotals[cat] = { profit: 0, top: null, topProfit: null };
+        const r = rowModel(sym);
+        if(r.profitHr !== null) {
+          catTotals[cat].profit += r.profitHr;
+          if(catTotals[cat].topProfit === null || r.profitHr > catTotals[cat].topProfit) {
+            catTotals[cat].topProfit = r.profitHr;
+            catTotals[cat].top = sym;
+          }
+        }
+      }
+
+      const catLabels = { earth: "Terra", water: "Água", fire: "Fogo", special: "Especial" };
+
+      const filterActive = activeFilter;
+
+      root.innerHTML = `
+        <section class="section-card">
+          <div class="section-header">
+            <div><h2 class="section-title">Tabelas de Lucro</h2></div>
+          </div>
+          <div id="globalEconomyPanel" class="table-economy-panel">
+            <div class="table-economy-title">
+              <strong>Economia da tabela</strong>
+              <span id="globalEconomySummary">Compra OFF 3% · Venda OFF 3%</span>
+              <small>Quando ligado: Voya fee fixa 2,50% + slippage configurado.</small>
+            </div>
+            <label class="slip-enable" title="Ligue se você compra os inputs no market; desligue se já possui os materiais."><input id="globalBuySlippageEnabled" type="checkbox"> Buy slippage <span class="tax-info-icon" tabindex="0" title="Compra no market: custo dos inputs = preço × (1 + Voya fee fixa de 2,50% + slippage configurado). Se você já tem os materiais, deixe desligado.">?</span></label>
+            <label>Slippage compra %
+              <input id="globalBuySlippage" type="number" min="0" step="0.1" value="0.5">
+            </label>
+            <label class="slip-enable" title="Ligue se você vende a produção no market; desligue para craft/uso pessoal."><input id="globalSellSlippageEnabled" type="checkbox"> Sell slippage <span class="tax-info-icon" tabindex="0" title="Venda no market: receita = preço × (1 - Voya fee fixa de 2,50% - slippage configurado). Se a produção é para uso próprio, deixe desligado.">?</span></label>
+            <label>Slippage venda %
+              <input id="globalSellSlippage" type="number" min="0" step="0.1" value="0.5">
+            </label>
+            <label>Bateria / COIN
+              <input id="globalBatteryCost" type="number" min="0" step="0.0001" value="0">
+            </label>
+            <label>Power / 100k
+              <input id="globalPowerPrice" type="number" min="0" step="0.0001" value="0">
+            </label>
+            <button id="globalEconomyApply" class="btn-muted" type="button">Aplicar taxas</button>
+          </div>
+          <div class="rawr-filter-tabs" id="rawrFilterTabs">
+            <button class="rawr-filter-tab ${filterActive === "all" ? "active" : ""}" data-filter="all">Todos</button>
+            <button class="rawr-filter-tab ${filterActive === "earth" ? "active" : ""}" data-filter="earth">Terra</button>
+            <button class="rawr-filter-tab ${filterActive === "water" ? "active" : ""}" data-filter="water">Água</button>
+            <button class="rawr-filter-tab ${filterActive === "fire" ? "active" : ""}" data-filter="fire">Fogo</button>
+            <button class="rawr-filter-tab ${filterActive === "special" ? "active" : ""}" data-filter="special">Especiais</button>
+            <button class="rawr-filter-tab ${filterActive === "watchlist" ? "active" : ""}" data-filter="watchlist">⭐ Favoritos</button>
+          </div>
+          <div class="cat-summary-bar" id="catSummaryBar">
+            ${Object.entries(catLabels).map(([key, label]) => {
+              const ct = catTotals[key] || { profit: 0, top: null };
+              const pCls = ct.profit >= 0 ? "" : " negative";
+              return `<div class="cat-summary-item" data-cat="${key}">
+                <span class="cat-label">${label}</span>
+                <span class="cat-total-profit${pCls}">${ct.profit !== 0 ? fCoinUsdHr(ct.profit) : "--"}</span>
+                ${ct.top ? `<span class="cat-top-resource">${ct.top}</span>` : ""}
+              </div>`;
+            }).join("")}
+          </div>
+          <div class="rawr-table-wrap">
+            <table class="rawr-table">
+              <colgroup>
+                <col style="width:11%">
+                <col style="width:7%">
+                <col style="width:5%">
+                <col style="width:5%">
+                <col style="width:7.5%">
+                <col style="width:6%">
+                <col style="width:7%">
+                <col style="width:8%">
+                <col style="width:7.5%">
+                <col style="width:7%">
+                <col style="width:6.5%">
+                <col style="width:7.5%">
+                <col style="width:7.5%">
+                <col style="width:3%">
+                <col style="width:4%">
+              </colgroup>
+              <thead class="rawr-thead">
+                <tr>
+                  <th>RECURSO</th>
+                  <th>PREÇO</th>
+                  <th>Δ1H</th>
+                  <th>Δ24H</th>
+                  <th class="center"># FÁBRICAS</th>
+                  <th>NÍVEL</th>
+                  <th>${headerChip("Mastery", "nível", "mastery")}</th>
+                  <th>${headerChip("Workers", "%", "workerBoost")}</th>
+                  <th>${headerChip("Workshop", "stars", "workshop")}</th>
+                  <th>BOOST</th>
+                  <th class="right">${headerChip("Power", "/h")}</th>
+                  <th class="right">${headerChip("Profit", "/unit")}</th>
+                  <th class="right">${headerChip("Profit", "/hr")}</th>
+                  <th class="center">★</th>
+                  <th class="center">VIÁVEL?</th>
+                </tr>
+              </thead>
+              <tbody id="rawrTbody"></tbody>
+            </table>
+          </div>
+        </section>
+      `;
+
+      renderGlobalEconomyPanel();
+      bindGlobalEconomyPanel();
+
+      // Populate rows
+      const tbody = $("rawrTbody");
+      for(const sym of allSymbols) {
+        const cat = RESOURCES[sym]?.category || "special";
+        const isWatched = !!state.watchlist[sym];
+        const show = filterActive === "all" ||
+                     filterActive === cat ||
+                     (filterActive === "watchlist" && isWatched);
+        if(!show) continue;
+        tbody.appendChild(renderRawrRow(sym));
+      }
+
+      // Bind level selects
+      root.querySelectorAll("select[data-symbol]").forEach(sel => sel.addEventListener("change", e => {
+        state.levels[e.target.dataset.symbol] = Number(e.target.value);
+        saveLevels();
+        render();
+      }));
+      // Bind mastery selects
+      root.querySelectorAll("select[data-mastery-symbol]").forEach(sel => sel.addEventListener("change", e => {
+        state.mastery[e.target.dataset.masterySymbol] = clampInt(e.target.value, 0, 10);
+        saveMastery();
+        render();
+      }));
+      // Bind workshop selects
+      root.querySelectorAll("select[data-workshop-symbol]").forEach(sel => sel.addEventListener("change", e => {
+        state.workshop[e.target.dataset.workshopSymbol] = workshopStarsFromValue(e.target.value);
+        saveWorkshop();
+        render();
+      }));
+      // Bind boost inputs (workers %)
+      root.querySelectorAll("input[data-boost-symbol]").forEach(inp => inp.addEventListener("change", e => {
+        state.boosts[e.target.dataset.boostSymbol] = clampInt(e.target.value, 0, 400);
+        saveBoosts();
+        render();
+      }));
+      // Bind exclusive EARTH token 2x switch
+      root.querySelectorAll("input[data-earth-token-boost]").forEach(inp => inp.addEventListener("change", e => {
+        state.earthTokenDouble = !!e.target.checked;
+        saveDoubleBoosts();
+        render();
+      }));
+      // Filter tabs
+      root.querySelectorAll(".rawr-filter-tab").forEach(btn => btn.addEventListener("click", e => {
+        activeFilter = btn.dataset.filter;
+        render();
+      }));
+      // Watchlist stars
+      root.querySelectorAll(".watchlist-star").forEach(btn => btn.addEventListener("click", e => {
+        const sym3 = btn.dataset.wlSymbol;
+        state.watchlist[sym3] = !state.watchlist[sym3];
+        if(!state.watchlist[sym3]) delete state.watchlist[sym3];
+        saveWatchlist();
+        btn.classList.toggle("active", !!state.watchlist[sym3]);
+        btn.title = state.watchlist[sym3] ? "Remover dos favoritos" : "Adicionar aos favoritos";
+        if(activeFilter === "watchlist") render();
+      }));
+      // Bind factory count steppers
+      root.querySelectorAll(".fc-btn").forEach(btn => btn.addEventListener("click", e => {
+        const sym = btn.dataset.fcSym;
+        const delta = Number(btn.dataset.fcDelta);
+        const cur = Number(state.factoryCount?.[sym] || 0);
+        state.factoryCount[sym] = Math.max(0, Math.min(99, cur + delta));
+        localStorage.setItem(CONFIG.factoryCountKey, JSON.stringify(state.factoryCount));
+        render();
+      }));
+      root.querySelectorAll("input[data-fc-input]").forEach(inp => inp.addEventListener("change", e => {
+        const sym = inp.dataset.fcInput;
+        state.factoryCount[sym] = Math.max(0, Math.min(99, Math.floor(Number(inp.value) || 0)));
+        localStorage.setItem(CONFIG.factoryCountKey, JSON.stringify(state.factoryCount));
+        render();
+      }));
+
+      // Sync global boosts
+      if($("globalDoubleBoost")) $("globalDoubleBoost").checked = state.globalDouble;
+    });
+  }
+
+  // ── Economy panel ─────────────────────────────────────────────────────────────
+  function renderGlobalEconomyPanel() {
+    const e = advancedEconomy();
+    const vals = { globalBuySlippage: e.buySlippagePct, globalSellSlippage: e.sellSlippagePct, globalBatteryCost: e.batteryCoinCost, globalPowerPrice: e.powerPricePer100k };
+    for(const [id, val] of Object.entries(vals)) { const el = $(id); if(el && document.activeElement !== el) el.value = String(val); }
+    const buyEnabled = $("globalBuySlippageEnabled"); if(buyEnabled) buyEnabled.checked = !!e.buySlippageEnabled;
+    const sellEnabled = $("globalSellSlippageEnabled"); if(sellEnabled) sellEnabled.checked = !!e.sellSlippageEnabled;
+    const summary = $("globalEconomySummary");
+    if(summary) summary.textContent = `Compra ${advancedBuySlippageText()} · Venda ${advancedSellSlippageText()} · Bateria ${fCoin(e.batteryCoinCost)} · Power ${fCoin(e.powerPricePer100k)}/100k`;
+  }
+  function bindGlobalEconomyPanel() {
+    const apply = () => {
+      saveAdvancedEconomy({
+        buySlippageEnabled: !!$("globalBuySlippageEnabled")?.checked,
+        sellSlippageEnabled: !!$("globalSellSlippageEnabled")?.checked,
+        buySlippagePct: n($("globalBuySlippage")?.value) ?? 3,
+        sellSlippagePct: n($("globalSellSlippage")?.value) ?? 3,
+        batteryCoinCost: n($("globalBatteryCost")?.value) ?? 0,
+        powerPricePer100k: n($("globalPowerPrice")?.value) ?? 0
+      });
+      renderGlobalEconomyPanel();
+      render();
+      if(window.CW_ADVANCED && typeof window.CW_ADVANCED.renderAll === "function") window.CW_ADVANCED.renderAll();
+      setStatus("ok", "Taxas da tabela aplicadas");
+    };
+    const btn = $("globalEconomyApply");
+    if(btn) btn.onclick = apply;
+    ["globalBuySlippageEnabled","globalSellSlippageEnabled","globalBuySlippage","globalSellSlippage","globalBatteryCost","globalPowerPrice"].forEach(id => { const el = $(id); if(el) el.onchange = apply; });
+  }
+
+  // renderImportChecklist removed (account import removed)
+
+  // ── Custom tabs constants ─────────────────────────────────────────────────────
+  const CUSTOM_TABS = [
+    {key:"earth",label:"Earth",badge:"Terra",ready:true},
+    {key:"water",label:"Water",badge:"Água",ready:true},
+    {key:"fire",label:"Fire",badge:"Fogo",ready:true},
+    {key:"special",label:"Special",badge:"Especiais",ready:true},
+    {key:"blueprints",label:"Blueprints",badge:"Blueprints",ready:true},
+    {key:"masteries",label:"Masteries",badge:"Masteries",ready:true},
+    {key:"workshop",label:"Workshop",badge:"Workshop",ready:true}
+  ];
+  const EARTH_FACTORY_BLOCK = [{symbol:"SCREWS",tier:7,max:2,title:"SCREWS"},{symbol:"STEEL",tier:6,max:3,title:"STEEL"},{symbol:"COPPER",tier:5,max:4,title:"COPPER"},{symbol:"SAND",tier:4,max:4,title:"SAND"},{symbol:"CLAY",tier:3,max:4,title:"CLAY"},{symbol:"MUD",tier:2,max:4,title:"MUD"},{symbol:"EARTH",tier:1,max:1,title:"EARTH MINE",base:true}];
+  const WATER_FACTORY_BLOCK = [{symbol:"OIL",tier:7,max:2,title:"OIL"},{symbol:"FUEL",tier:6,max:2,title:"FUEL"},{symbol:"GAS",tier:5,max:3,title:"GAS"},{symbol:"OXYGEN",tier:4,max:3,title:"OXYGEN"},{symbol:"ALGAE",tier:3,max:3,title:"ALGAE"},{symbol:"SEAWATER",tier:2,max:4,title:"SEAWATER"},{symbol:"WATER",tier:1,max:1,title:"WATER MINE",base:true,reserved:true}];
+  const FIRE_FACTORY_BLOCK  = [{symbol:"FIBERGLASS",tier:6,max:2,title:"FIBERGLASS"},{symbol:"SULFUR",tier:5,max:2,title:"SULFUR"},{symbol:"GLASS",tier:4,max:3,title:"GLASS"},{symbol:"LAVA",tier:3,max:3,title:"LAVA"},{symbol:"HEAT",tier:2,max:4,title:"HEAT"},{symbol:"FIRE",tier:1,max:1,title:"FIRE MINE",base:true,reserved:true}];
+  const SPECIAL_FACTORY_BLOCK = [{symbol:"HYDROGEN",tier:"S4",max:3,title:"SPECIAL SLOT 4"},{symbol:"ENERGY",tier:"S3",max:2,title:"SPECIAL SLOT 3"},{symbol:"PLASTICS",tier:"S2",max:2,title:"SPECIAL SLOT 2"},{symbol:"ACID",tier:"S1",max:1,title:"SPECIAL SLOT 1"}];
+  const SPECIAL_SECTIONS = [{id:"special-s4",tier:"S4",max:3,title:"SPECIAL SLOT 4",defaultSymbol:"HYDROGEN"},{id:"special-s3",tier:"S3",max:2,title:"SPECIAL SLOT 3",defaultSymbol:"ENERGY"},{id:"special-s2",tier:"S2",max:2,title:"SPECIAL SLOT 2",defaultSymbol:"PLASTICS"},{id:"special-s1",tier:"S1",max:1,title:"SPECIAL SLOT 1",defaultSymbol:"ACID"}];
+  const BLUEPRINT_CONFIGS = [
+    {key:"oxygen",label:"OXYGEN",symbol:"OXYGEN",rarity:"COMMON",stars:1,sections:[{symbol:"OXYGEN",max:3,unlock:[0,3,5]},{symbol:"ALGAE",max:4,unlock:[0,2,4,5]},{symbol:"SEAWATER",max:4,unlock:[0,0,3,4]}]},
+    {key:"ceramics",label:"CERAMICS",symbol:"CERAMICS",rarity:"COMMON",stars:2,sections:[{symbol:"CERAMICS",max:3,unlock:[0,3,5]},{symbol:"SEAWATER",max:4,unlock:[0,0,4,5]},{symbol:"CLAY",max:4,unlock:[0,0,3,4]},{symbol:"MUD",max:4,unlock:[0,0,0,3]}]},
+    {key:"screws",label:"SCREWS",symbol:"SCREWS",rarity:"COMMON",stars:2,sections:[{symbol:"SCREWS",max:2,unlock:[0,5]},{symbol:"STEEL",max:2,unlock:[0,4]},{symbol:"COPPER",max:3,unlock:[0,4,5]},{symbol:"SAND",max:4,unlock:[0,3,4,5]},{symbol:"CLAY",max:4,unlock:[0,3,4,5]},{symbol:"MUD",max:4,unlock:[0,0,3,4]}]},
+    {key:"cement",label:"CEMENT",symbol:"CEMENT",rarity:"UNCOMMON",stars:3,sections:[{symbol:"CEMENT",max:2,unlock:[0,5]},{symbol:"STONE",max:4,unlock:[0,0,4,5]},{symbol:"CERAMICS",max:4,unlock:[0,0,0,5]}]},
+    {key:"glass",label:"GLASS",symbol:"GLASS",rarity:"UNCOMMON",stars:2,sections:[{symbol:"GLASS",max:2,unlock:[0,5]},{symbol:"SAND",max:4,unlock:[0,0,4,5]},{symbol:"CLAY",max:4,unlock:[0,0,3,4]},{symbol:"MUD",max:4,unlock:[0,0,0,3]},{symbol:"HEAT",max:4,unlock:[0,0,4,5]}]},
+    {key:"oil",label:"OIL",symbol:"OIL",rarity:"UNCOMMON",stars:2,sections:[{symbol:"OIL",max:2,unlock:[0,3]},{symbol:"FUEL",max:3,unlock:[0,0,5]},{symbol:"GAS",max:4,unlock:[0,0,4,5]}]},
+    {key:"stone",label:"STONE",symbol:"STONE",rarity:"UNCOMMON",stars:2,sections:[{symbol:"STONE",max:3,unlock:[0,3,5]},{symbol:"ALGAE",max:4,unlock:[0,0,4,5]},{symbol:"COPPER",max:4,unlock:[0,0,3,4]},{symbol:"SAND",max:4,unlock:[0,0,0,0]}]},
+    {key:"steam",label:"STEAM",symbol:"STEAM",rarity:"RARE",stars:1,sections:[{symbol:"STEAM",max:2,unlock:[0,5]},{symbol:"OXYGEN",max:4,unlock:[0,0,3,5]},{symbol:"ALGAE",max:4,unlock:[0,2,4,5]},{symbol:"SEAWATER",max:4,unlock:[0,0,3,4]},{symbol:"LAVA",max:4,unlock:[0,2,4,5]}]},
+    {key:"acid",label:"ACID",symbol:"ACID",rarity:"RARE",stars:2,sections:[{symbol:"ACID",max:2,unlock:[0,5]},{symbol:"FUEL",max:3,unlock:[0,0,4]},{symbol:"GAS",max:3,unlock:[0,0,4]},{symbol:"OXYGEN",max:4,unlock:[0,0,3,5]},{symbol:"SCREWS",max:4,unlock:[0,0,3,5]}]},
+    {key:"sulfur",label:"SULFUR",symbol:"SULFUR",rarity:"RARE",stars:1,sections:[{symbol:"SULFUR",max:2,unlock:[0,5]},{symbol:"LAVA",max:4,unlock:[0,0,3,5]},{symbol:"STEEL",max:4,unlock:[0,0,3,5]},{symbol:"COPPER",max:4,unlock:[0,0,2,4]}]},
+    {key:"fiberglass",label:"FIBERGLASS",symbol:"FIBERGLASS",rarity:"EPIC",stars:0,sections:[{symbol:"FIBERGLASS",max:2,unlock:[0,5]},{symbol:"SULFUR",max:4,unlock:[0,2,4,5]},{symbol:"GLASS",max:4,unlock:[0,1,3,5]}]},
+    {key:"plastics",label:"PLASTICS",symbol:"PLASTICS",rarity:"EPIC",stars:0,sections:[{symbol:"PLASTICS",max:2,unlock:[0,5]},{symbol:"ACID",max:3,unlock:[0,4,5]},{symbol:"CEMENT",max:3,unlock:[0,3,5]}]},
+    {key:"energy",label:"ENERGY",symbol:"ENERGY",rarity:"EPIC",stars:0,sections:[{symbol:"ENERGY",max:2,unlock:[0,5]},{symbol:"OIL",max:3,unlock:[0,3,5]},{symbol:"FUEL",max:4,unlock:[0,2,4,5]},{symbol:"GAS",max:4,unlock:[0,1,3,4]},{symbol:"HEAT",max:4,unlock:[0,0,1,3]}]},
+    {key:"dynamite",label:"DYNAMITE",symbol:"DYNAMITE",rarity:"LEGENDARY",stars:0,sections:[{symbol:"DYNAMITE",max:2,unlock:[0,5]},{symbol:"FIBERGLASS",max:4,unlock:[0,2,4,5]},{symbol:"PLASTICS",max:4,unlock:[0,1,3,5]}]},
+    {key:"hydrogen",label:"HYDROGEN",symbol:"HYDROGEN",rarity:"LEGENDARY",stars:0,sections:[{symbol:"HYDROGEN",max:2,unlock:[0,5]},{symbol:"ENERGY",max:4,unlock:[0,2,4,5]},{symbol:"STEAM",max:4,unlock:[0,1,3,5]}]}
+  ];
+  const BLUEPRINT_FACTORY_BLOCK = BLUEPRINT_CONFIGS[0].sections.map(section => ({symbol:section.symbol,tier:"BP",max:section.max,title:section.symbol}));
+  const FACTORY_BLOCKS = {earth:EARTH_FACTORY_BLOCK,water:WATER_FACTORY_BLOCK,fire:FIRE_FACTORY_BLOCK,special:SPECIAL_FACTORY_BLOCK,blueprints:BLUEPRINT_FACTORY_BLOCK};
+
+  const VALID_TABS = new Set(["tables","power","matrix","masterpiece","upgrade"]);
+  function setupTabs() {
+    // Only bind the static tabs; advanced.js injects its own buttons
+    document.querySelectorAll(".nav-btn[data-tab]").forEach(btn => btn.onclick = () => activateTab(btn.dataset.tab));
+    const saved = localStorage.getItem(CONFIG.activeTabKey) || "tables";
+    activateTab(VALID_TABS.has(saved) ? saved : "tables", false);
+  }
+  function activateTab(tab, save=true) {
+    const next = VALID_TABS.has(tab) ? tab : "tables";
+    document.querySelectorAll(".nav-btn[data-tab]").forEach(btn => {
+      const active = btn.dataset.tab === next;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+    document.querySelectorAll(".tab-panel[data-tab-panel]").forEach(panel => panel.classList.toggle("active", panel.dataset.tabPanel === next));
+    if(save) localStorage.setItem(CONFIG.activeTabKey, next);
+    if(next === "tables") { render(); }
+    else if(window.CW_ADVANCED?.renderAll) window.CW_ADVANCED.renderAll();
+  }
+  // Expose for advanced.js
+  window.CW_ACTIVATE = activateTab;
+  function ensurePersonal() {
+    if(!state.personal || typeof state.personal !== "object") state.personal = {};
+    if(!state.personal.factorySlots || typeof state.personal.factorySlots !== "object") state.personal.factorySlots = {};
+    if(!state.personal.specialSlots || typeof state.personal.specialSlots !== "object") state.personal.specialSlots = {};
+    if(!state.personal.specialSelections || typeof state.personal.specialSelections !== "object") state.personal.specialSelections = {};
+    if(!state.personal.blueprintSlots || typeof state.personal.blueprintSlots !== "object") state.personal.blueprintSlots = {};
+    if(!state.personal.blocks || typeof state.personal.blocks !== "object") state.personal.blocks = {};
+    if(!state.personal.mastery || typeof state.personal.mastery !== "object") state.personal.mastery = {};
+    if(!state.personal.workshop || typeof state.personal.workshop !== "object") state.personal.workshop = {};
+    if(typeof state.personal.accountId !== "string") state.personal.accountId = state.personal.accountId || "";
+    if(!state.personal.imported || typeof state.personal.imported !== "object") state.personal.imported = {};
+    if(!state.personal.history || typeof state.personal.history !== "object") state.personal.history = {};
+    if(state.personal.strategy && typeof state.personal.strategy !== "object") state.personal.strategy = null;
+    if(Array.isArray(CUSTOM_TABS)) { for(const tab of CUSTOM_TABS) { const block = state.personal.blocks[tab.key] && typeof state.personal.blocks[tab.key] === "object" ? state.personal.blocks[tab.key] : {}; if(!block.boosts || typeof block.boosts !== "object") block.boosts = {}; if(typeof block.globalDouble !== "boolean") block.globalDouble = false; if(typeof block.earthDouble !== "boolean") block.earthDouble = false; if(typeof block.earthTokenDouble !== "boolean") block.earthTokenDouble = false; if(typeof block.waterDouble !== "boolean") block.waterDouble = false; if(typeof block.fireDouble !== "boolean") block.fireDouble = false; state.personal.blocks[tab.key] = block; } }
+    if(!state.personal.blueprintSelection || !BLUEPRINT_CONFIGS.some(bp => bp.key === state.personal.blueprintSelection)) state.personal.blueprintSelection = "oxygen";
+    if(typeof state.personal.notes !== "string") state.personal.notes = state.personal.notes || "";
+    return state.personal;
+  }
+  function machineAsset(symbol) { return `${ICON_BASE_URL}${iconSlug(symbol)}.png`; }
+  function factoryConfig(symbol) { for(const block of Object.values(FACTORY_BLOCKS)) { const cfg = block.find(x => x.symbol === symbol); if(cfg) return cfg; } return {symbol, tier: RESOURCES[symbol]?.tier || "-", max: 1, title: symbol}; }
+  function defaultLevelFor(symbol) { const list = RECIPES[symbol] || []; return Number(state.levels[symbol] || list[0]?.level || 1); }
+  function sanitizeLevel(symbol, level) { const list = RECIPES[symbol] || []; if(!list.length) return 1; const wanted = Number(level); return list.some(r => Number(r.level) === wanted) ? wanted : Number(list[0].level); }
+  function activeFactoryCount(symbol) { return ensureSlots(symbol).filter(slot => slot.active).length; }
+  function ensureSlots(symbol) {
+    const cfg = factoryConfig(symbol); const personal = ensurePersonal(); let slots = personal.factorySlots[symbol];
+    if(!Array.isArray(slots)) slots = [];
+    const legacy = clampInt(personal.workers?.[symbol] ?? 0, 0, cfg.max);
+    const hasAnyActive = slots.some(slot => slot && slot.active);
+    const defaultLevel = defaultLevelFor(symbol);
+    const normalized = [];
+    for(let i = 0; i < cfg.max; i++) { const old = slots[i] && typeof slots[i] === "object" ? slots[i] : {}; let active = cfg.base && !cfg.reserved ? true : !!old.active; if(cfg.reserved) active = false; if(!cfg.base && !hasAnyActive && legacy > 0) active = i < legacy; normalized.push({active, level: sanitizeLevel(symbol, old.level || defaultLevel)}); }
+    personal.factorySlots[symbol] = normalized; return normalized;
+  }
+  function saveSlots() { savePersonal(); }
+  function addFactory(symbol, index=null) { const slots = ensureSlots(symbol); const cfg = factoryConfig(symbol); if(cfg.base) return; const target = index === null ? slots.findIndex(slot => !slot.active) : clampInt(index, 0, cfg.max-1); if(target >= 0 && target < slots.length) { slots[target].active = true; if(!slots[target].level) slots[target].level = defaultLevelFor(symbol); saveSlots(); renderCustom(); } }
+  function removeFactory(symbol, index=null) { const slots = ensureSlots(symbol); const cfg = factoryConfig(symbol); if(cfg.base) return; let target = index === null ? -1 : clampInt(index, 0, cfg.max-1); if(index === null) { for(let i = slots.length-1; i >= 0; i--) if(slots[i].active) { target = i; break; } } if(target >= 0 && slots[target]) { slots[target].active = false; saveSlots(); renderCustom(); } }
+  function setSlotLevel(symbol, index, level) { const slots = ensureSlots(symbol); if(slots[index]) { slots[index].level = sanitizeLevel(symbol, level); saveSlots(); renderCustom(); } }
+  function slotLevelSelect(symbol, index, level, disabled=false) { const list = RECIPES[symbol] || []; if(!list.length) return `<select disabled><option>Lv 1</option></select>`; const cur = sanitizeLevel(symbol, level); return `<select ${disabled ? "disabled" : ""} data-slot-level-symbol="${esc(symbol)}" data-slot-index="${index}">${list.map(r => `<option value="${r.level}" ${Number(r.level)===cur?"selected":""}>Nível ${r.level}</option>`).join("")}</select>`; }
+  function specialAllowedSymbols() { return Object.keys(RESOURCES).filter(s => !BASE_RESOURCES.has(s) && Array.isArray(RECIPES[s]) && RECIPES[s].length).sort(rawrSymbolSort); }
+  function specialSectionById(id) { return SPECIAL_SECTIONS.find(section => section.id === id) || SPECIAL_SECTIONS[0]; }
+  function specialSelectedSymbol(section) { const personal = ensurePersonal(); const allowed = specialAllowedSymbols(); const wanted = personal.specialSelections?.[section.id] || section.defaultSymbol; return allowed.includes(wanted) ? wanted : (allowed[0] || section.defaultSymbol); }
+  function ensureSpecialSlots(section) { const personal = ensurePersonal(); const symbol = specialSelectedSymbol(section); let slots = personal.specialSlots[section.id]; if(!Array.isArray(slots)) slots = []; const normalized = []; const defaultLevel = defaultLevelFor(symbol); for(let i = 0; i < section.max; i++) { const old = slots[i] && typeof slots[i] === "object" ? slots[i] : {}; normalized.push({active: !!old.active, level: sanitizeLevel(symbol, old.level || defaultLevel)}); } personal.specialSlots[section.id] = normalized; personal.specialSelections[section.id] = symbol; return normalized; }
+  function setSpecialSelection(sectionId, symbol) { const section = specialSectionById(sectionId); const allowed = specialAllowedSymbols(); if(!allowed.includes(symbol)) return; const personal = ensurePersonal(); const previous = personal.specialSelections[section.id]; personal.specialSelections[section.id] = symbol; const slots = ensureSpecialSlots(section); if(previous && previous !== symbol) { const lvl = defaultLevelFor(symbol); slots.forEach(slot => slot.level = sanitizeLevel(symbol, lvl)); } savePersonal(); renderCustom(); }
+  function addSpecialFactory(sectionId, index=null) { const section = specialSectionById(sectionId); const slots = ensureSpecialSlots(section); const target = index === null ? slots.findIndex(slot => !slot.active) : clampInt(index, 0, section.max-1); if(target >= 0 && target < slots.length) { slots[target].active = true; if(!slots[target].level) slots[target].level = defaultLevelFor(specialSelectedSymbol(section)); savePersonal(); renderCustom(); } }
+  function removeSpecialFactory(sectionId, index=null) { const section = specialSectionById(sectionId); const slots = ensureSpecialSlots(section); let target = index === null ? -1 : clampInt(index, 0, section.max-1); if(index === null) { for(let i = slots.length-1; i >= 0; i--) if(slots[i].active) { target = i; break; } } if(target >= 0 && slots[target]) { slots[target].active = false; savePersonal(); renderCustom(); } }
+  function setSpecialSlotLevel(sectionId, index, level) { const section = specialSectionById(sectionId); const symbol = specialSelectedSymbol(section); const slots = ensureSpecialSlots(section); if(slots[index]) { slots[index].level = sanitizeLevel(symbol, level); savePersonal(); renderCustom(); } }
+  function specialMaterialSelect(section) { const selected = specialSelectedSymbol(section); return `<label class="special-picker"><span>Machine</span><select data-special-section="${esc(section.id)}">${specialAllowedSymbols().map(symbol => `<option value="${esc(symbol)}" ${symbol===selected?"selected":""}>${esc(symbol)}</option>`).join("")}</select></label>`; }
+  function selectedBlueprintKey() { const personal = ensurePersonal(); return BLUEPRINT_CONFIGS.some(bp => bp.key === personal.blueprintSelection) ? personal.blueprintSelection : "oxygen"; }
+  function selectedBlueprint() { const key = selectedBlueprintKey(); return BLUEPRINT_CONFIGS.find(bp => bp.key === key) || BLUEPRINT_CONFIGS[0]; }
+  function setBlueprintSelection(key) { if(!BLUEPRINT_CONFIGS.some(bp => bp.key === key)) return; ensurePersonal().blueprintSelection = key; savePersonal(); renderCustom(); }
+  function blueprintSectionKey(bp, section) { return `${bp.key}:${section.symbol}`; }
+  function ensureBlueprintSlots(bp, section) { const personal = ensurePersonal(); const key = blueprintSectionKey(bp, section); let slots = personal.blueprintSlots[key]; if(!Array.isArray(slots)) slots = []; const defaultLevel = defaultLevelFor(section.symbol); const normalized = []; for(let i = 0; i < section.max; i++) { const old = slots[i] && typeof slots[i] === "object" ? slots[i] : {}; normalized.push({active: !!old.active, level: sanitizeLevel(section.symbol, old.level || defaultLevel)}); } personal.blueprintSlots[key] = normalized; return normalized; }
+  function blueprintActiveModelsForSection(bp, section) { return ensureBlueprintSlots(bp, section).map((slot, index) => slot.active ? customSlotModel(section.symbol, slot, index) : null).filter(Boolean); }
+  function allBlueprintModels() { const bp = selectedBlueprint(); return bp.sections.flatMap(section => blueprintActiveModelsForSection(bp, section)); }
+  function addBlueprintFactory(bpKey, symbol, index=null) { const bp = BLUEPRINT_CONFIGS.find(b => b.key === bpKey) || selectedBlueprint(); const section = bp.sections.find(s => s.symbol === symbol); if(!section) return; const slots = ensureBlueprintSlots(bp, section); const target = index === null ? slots.findIndex(slot => !slot.active) : clampInt(index, 0, section.max-1); if(target >= 0 && target < slots.length) { slots[target].active = true; if(!slots[target].level) slots[target].level = defaultLevelFor(symbol); savePersonal(); renderCustom(); } }
+  function removeBlueprintFactory(bpKey, symbol, index=null) { const bp = BLUEPRINT_CONFIGS.find(b => b.key === bpKey) || selectedBlueprint(); const section = bp.sections.find(s => s.symbol === symbol); if(!section) return; const slots = ensureBlueprintSlots(bp, section); let target = index === null ? -1 : clampInt(index, 0, section.max-1); if(index === null) { for(let i = slots.length-1; i >= 0; i--) if(slots[i].active) { target = i; break; } } if(target >= 0 && slots[target]) { slots[target].active = false; savePersonal(); renderCustom(); } }
+  function setBlueprintSlotLevel(bpKey, symbol, index, level) { const bp = BLUEPRINT_CONFIGS.find(b => b.key === bpKey) || selectedBlueprint(); const section = bp.sections.find(s => s.symbol === symbol); if(!section) return; const slots = ensureBlueprintSlots(bp, section); if(slots[index]) { slots[index].level = sanitizeLevel(symbol, level); savePersonal(); renderCustom(); } }
+  function blueprintStars(count) { return Array.from({length:5}, (_, i) => `<span class="${i < count ? "on" : ""}">★</span>`).join(""); }
+  function adjustedInputs(recipe, producerSymbol) { if(!recipe || !recipe.inputs?.length) return []; const mult = masteryMultiplier(producerSymbol); return recipe.inputs.map(inp => { const amount = Number(inp.amount || 0); return {symbol: inp.symbol, amount: amount*mult, rawAmount: amount}; }); }
+  function compactInputAmounts(recipe, producerSymbol, perUnit=false) { const inputs = adjustedInputs(recipe, producerSymbol); const out = n(recipe?.output) || 1; if(!inputs.length) return "-"; return inputs.map(inp => `${fCoin(perUnit ? inp.amount/out : inp.amount)} ${inp.symbol}`).join(" + "); }
+  function customSlotModel(symbol, slot, index) { const recipe = recipeForLevel(symbol, slot.level); const model = rowModelFromRecipe(symbol, recipe); const productionHr = (model.outAmt !== null && model.effSec && model.effSec > 0) ? model.outAmt*3600/model.effSec : 0; return {...model, index, level: slot.level, productionHr, profitHrTotal: model.profitHr}; }
+  function customActiveModelsFor(symbol) { return ensureSlots(symbol).map((slot, index) => slot.active ? customSlotModel(symbol, slot, index) : null).filter(Boolean); }
+  function customTreeSymbols(treeKey=state.activeTree) { if(treeKey === "special") return SPECIAL_SECTIONS.map(section => specialSelectedSymbol(section)); if(treeKey === "blueprints") return selectedBlueprint().sections.map(section => section.symbol); return (FACTORY_BLOCKS[treeKey] || []).map(x => x.symbol); }
+  function specialActiveModelsForSection(section) { const symbol = specialSelectedSymbol(section); return ensureSpecialSlots(section).map((slot, index) => slot.active ? customSlotModel(symbol, slot, index) : null).filter(Boolean); }
+  function allSpecialModels() { return SPECIAL_SECTIONS.flatMap(section => specialActiveModelsForSection(section)); }
+  function allCustomModelsForTree(treeKey=state.activeTree) { if(treeKey === "special") return allSpecialModels(); if(treeKey === "blueprints") return allBlueprintModels(); return customTreeSymbols(treeKey).flatMap(symbol => customActiveModelsFor(symbol)); }
+  function personalBonusSymbols() { return Object.keys(RESOURCES).filter(symbol => !BASE_RESOURCES.has(symbol) && Array.isArray(RECIPES[symbol]) && RECIPES[symbol].length).sort(rawrSymbolSort); }
+  function workshopFactorySymbols() { return personalBonusSymbols().filter(symbol => !!WORKSHOP_GROUP_BY_TOKEN[symbol]); }
+  function slotLevelSummary(symbol) { const counts = {}; const add = level => { const lvl = sanitizeLevel(symbol, level); counts[lvl] = (counts[lvl] || 0) + 1; }; try { for(const slot of ensureSlots(symbol)) if(slot.active) add(slot.level); } catch(e) {} try { for(const section of SPECIAL_SECTIONS) { if(specialSelectedSymbol(section) === symbol) { for(const slot of ensureSpecialSlots(section)) if(slot.active) add(slot.level); } } } catch(e) {} try { const bp = selectedBlueprint(); for(const section of bp.sections || []) { if(section.symbol === symbol) { for(const slot of ensureBlueprintSlots(bp, section)) if(slot.active) add(slot.level); } } } catch(e) {} const levels = Object.keys(counts).map(Number).filter(Number.isFinite).sort((a, b) => a-b); return levels.length ? levels.map(level => `Lv ${level} x${counts[level]}`).join(" · ") : "sem factory ativa"; }
+  function renderBonusManagerIntro(tab, kind) { const isMastery = kind === "mastery"; const title = isMastery ? "Masteries por recurso" : "Workshop por factory"; const text = isMastery ? "Ajuste o nível de mastery de cada recurso em um só lugar. Estes mesmos valores são usados nos setores Earth/Water/Fire, Special e Blueprints da personalização." : "Ajuste as estrelas de workshop de cada factory em um só lugar. Alterar aqui atualiza imediatamente os cards individuais e os cálculos da personalização."; return `<div class="game-tree-head"><div><h2>${esc(tab.label)} ${infoTip("Subaba global da personalização: centraliza os mesmos controles que continuam disponíveis dentro de cada factory.")}</h2></div><span class="game-note-pill">Global por token</span></div><section class="bonus-manager"><div class="bonus-manager-head"><div><h3>${esc(title)}</h3><p>${esc(text)}</p></div><span class="badge">personalização</span></div>`; }
+  function renderMasteryRow(symbol) { const meta = RESOURCES[symbol] || {}; const levelText = slotLevelSummary(symbol); return `<article class="bonus-manager-row" data-symbol="${esc(symbol)}"><div class="bonus-manager-token">${resourceIcon(symbol, meta.icon)}<div><strong>${esc(symbol)}</strong><small>${esc(meta.category || "-")} · Tier ${esc(meta.tier || "-")} · ${esc(levelText)}</small></div></div><div class="bonus-manager-control">${masterySelect(symbol)}<small>inputs -${masteryReductionPct(symbol).toFixed(2)}%</small></div></article>`; }
+  function renderWorkshopRow(symbol) { const meta = RESOURCES[symbol] || {}; const levelText = slotLevelSummary(symbol); const group = WORKSHOP_GROUP_BY_TOKEN[symbol] || "-"; return `<article class="bonus-manager-row" data-symbol="${esc(symbol)}"><div class="bonus-manager-token">${resourceIcon(symbol, meta.icon)}<div><strong>${esc(symbol)}</strong><small>${esc(meta.category || "-")} · ${esc(group)} · ${esc(levelText)}</small></div></div><div class="bonus-manager-control">${workshopSelect(symbol)}<small>speed +${workshopBonusPct(symbol).toFixed(3)}%</small></div></article>`; }
+  function renderMasteriesTree(models, tab) { const symbols = personalBonusSymbols(); return `${renderBonusManagerIntro(tab, "mastery")}<div class="bonus-manager-grid">${symbols.map(renderMasteryRow).join("")}</div><div class="bonus-manager-foot">Também é possível alterar Mastery dentro de cada factory. Os dois lugares editam o mesmo valor por token.</div></section>`; }
+  function renderWorkshopTree(models, tab) { const symbols = workshopFactorySymbols(); return `${renderBonusManagerIntro(tab, "workshop")}<div class="bonus-manager-grid">${symbols.map(renderWorkshopRow).join("")}</div><div class="bonus-manager-foot">Também é possível alterar Workshop dentro de cada factory. Os dois lugares editam o mesmo valor por token.</div></section>`; }
+  function renderSummaryTokenCard(title, item, cssClass) { return `<div class="summary-box ${esc(cssClass)}"><small>${esc(title)}</small><strong>${item ? esc(item.symbol) : "--"}</strong><div class="summary-detail"><div class="summary-metric-line"><span>Production/hr</span><strong>${item ? fVol(item.productionHr)+" units" : "--"}</strong></div><div class="summary-metric-line"><span>Profit/hr</span><strong class="${cls(item ? item.profitHr : null)}">${item ? fCoinUsdHr(item.profitHr) : "--"}</strong></div><div class="summary-metric-line"><span>Factories</span><strong>${item ? item.count : 0}</strong></div></div></div>`; }
+  function slotStatsHtml(model) { return `<div class="slot-card"><div class="slot-card-title"><img class="coin-inline" src="./ui_assets/coin.png" alt="COIN"> Inputs</div><div class="slot-card-grid"><div class="slot-stat"><small>Required/unit:</small><strong>${esc(compactInputAmounts(model.recipe, model.symbol, true))}</strong></div><div class="slot-stat"><small>Required/cycle:</small><strong>${esc(compactInputAmounts(model.recipe, model.symbol, false))}</strong></div><div class="slot-stat"><small>Time/cycle:</small><strong>${fTime(model.effSec)}</strong></div><div class="slot-stat"><small>Cost/unit +${advancedBuySlippageText()}:</small><strong class="${cls(model.costUnit)}">${model.costUnit === null ? "-" : fCoin(model.costUnit)}</strong></div></div><div class="slot-card-title"><img class="coin-inline" src="./ui_assets/coin.png" alt="COIN"> Outputs</div><div class="slot-card-grid"><div class="slot-stat"><small>Units/hour:</small><strong>${fVol(model.productionHr)}</strong></div><div class="slot-stat"><small>Units/cycle:</small><strong>${fCoin(model.outAmt)}</strong></div><div class="slot-stat"><small>Profit/unit sell:</small><strong class="${cls(model.profitUnit)}">${model.profitUnit === null ? "-" : fCoinUsd(model.profitUnit)}</strong></div><div class="slot-stat"><small>Profit/hour:</small><strong class="${cls(model.profitHrTotal)}">${fCoinUsdHr(model.profitHrTotal)}</strong></div></div></div>`; }
+  function emptySlotStatsHtml(note="Inputs") { return `<div class="slot-card"><div class="slot-card-title"><img class="coin-inline" src="./ui_assets/coin.png" alt="COIN"> ${esc(note)}</div><div class="slot-card-grid"><div class="slot-stat"><small>Required/unit:</small><strong class="num-muted">-</strong></div><div class="slot-stat"><small>Required/cycle:</small><strong class="num-muted">-</strong></div><div class="slot-stat"><small>Time/cycle:</small><strong class="num-muted">-</strong></div><div class="slot-stat"><small>Cost/unit:</small><strong class="num-muted">-</strong></div></div><div class="slot-card-title"><img class="coin-inline" src="./ui_assets/coin.png" alt="COIN"> Outputs</div><div class="slot-card-grid"><div class="slot-stat"><small>Units/hour:</small><strong class="num-muted">-</strong></div><div class="slot-stat"><small>Units/cycle:</small><strong class="num-muted">-</strong></div><div class="slot-stat"><small>Profit/unit:</small><strong class="num-muted">-</strong></div><div class="slot-stat"><small>Profit/hour:</small><strong class="num-muted">-</strong></div></div></div>`; }
+  function renderFactorySlot(symbol, slot, index, cfg) {
+    if(cfg.reserved) return `<article class="factory-slot empty reserved-slot"><div class="slot-top"><span class="slot-status">Reserved</span><button class="slot-mini-btn" type="button" disabled>+</button></div><div class="factory-floor"><span class="empty-plus">+</span></div>${emptySlotStatsHtml("Reservado")}</article>`;
+    if(slot.active) { const model = customSlotModel(symbol, slot, index); return `<article class="factory-slot active"><div class="slot-top">${slotLevelSelect(symbol, index, slot.level)}${cfg.base ? "" : `<button class="slot-mini-btn" type="button" title="Remover fábrica" data-slot-remove="${esc(symbol)}" data-slot-index="${index}">×</button>`}</div><div class="factory-floor"><img class="machine-sprite" src="${esc(machineAsset(symbol))}" alt="${esc(symbol)} factory" loading="lazy"></div>${slotStatsHtml(model)}</article>`; }
+    return `<article class="factory-slot empty"><div class="slot-top"><span class="slot-status">No Factory</span><button class="slot-mini-btn" type="button" title="Adicionar fábrica" data-slot-add="${esc(symbol)}" data-slot-index="${index}">+</button></div><div class="factory-floor"><span class="empty-plus">+</span></div>${emptySlotStatsHtml()}</article>`;
+  }
+  function renderSectionTotals(symbol, models) { const totalProd = models.reduce((sum, m) => sum + (m.productionHr || 0), 0); const totalProfit = models.reduce((sum, m) => sum + (m.profitHrTotal || 0), 0); const avgProfit = models.length ? models.reduce((sum, m) => sum + (n(m.profitUnit) || 0), 0)/models.length : null; return `<div class="section-totals"><div class="total-group"><h4>Production</h4><div class="total-metrics"><div class="total-box"><small>Total Units/Hour</small><strong>${fVol(totalProd)}</strong></div><div class="total-box"><small>Active Factories</small><strong>${models.length}</strong></div></div></div><div class="total-group"><h4>Profit</h4><div class="total-metrics"><div class="total-box"><small>Total Profit/Hour</small><strong class="${cls(totalProfit)}">${fCoinUsdHr(totalProfit)}</strong></div><div class="total-box"><small>Avg Profit/Unit</small><strong class="${cls(avgProfit)}">${avgProfit === null ? "-" : fCoinUsd(avgProfit)}</strong></div></div></div></div>`; }
+  function renderFactorySection(cfg) {
+    const symbol = cfg.symbol; const slots = ensureSlots(symbol); const active = slots.filter(slot => slot.active).length; const models = customActiveModelsFor(symbol);
+    const isBase = !!cfg.base; const isReserved = !!cfg.reserved;
+    const title = `TIER ${cfg.tier} - ${cfg.title}${isBase ? "" : ` (${cfg.max} MAX)`}`;
+    const baseBoost = symbol === "EARTH" ? `<label class="switch" title="Dobra somente a velocidade da Earth Mine"><input data-earth-token-boost type="checkbox" ${currentEarthTokenDouble() ? "checked" : ""}> 2x Boost</label>` : "";
+    const controls = isReserved ? `<span class="reserved-pill">Reservado / inativo</span>` : (isBase ? `<label class="game-control">Level ${slotLevelSelect(symbol, 0, slots[0]?.level || defaultLevelFor(symbol))}</label>${baseBoost}` : `<div class="game-counter"><img class="counter-machine" src="${esc(machineAsset(symbol))}" alt="${esc(symbol)} factory"><button type="button" data-factory-minus="${esc(symbol)}" ${active <= 0 ? "disabled" : ""}>-</button><strong>${active}/${cfg.max}</strong><button type="button" data-factory-plus="${esc(symbol)}" ${active >= cfg.max ? "disabled" : ""}>+</button></div><label class="game-control icon-control">${uiIcon("mastery","Mastery")}<span>Mastery</span>${masterySelect(symbol)}</label><label class="game-control icon-control">${uiIcon("workshop","Workshop")}<span>Workshop</span>${workshopSelect(symbol)}</label><label class="game-control icon-control worker-control">${uiIcon("workerBoost","Worker's Boost")}<span>Worker's Boost</span>${boostInput(symbol)}</label>`);
+    return `<section class="game-token-section ${isBase ? "base-mine" : ""} ${isReserved ? "reserved-mine" : ""}" data-symbol="${esc(symbol)}"><div class="game-token-head"><div class="game-token-title">${resourceIcon(symbol, RESOURCES[symbol]?.icon)}<div><h3>${esc(title)}</h3></div></div><div class="game-token-actions">${controls}</div></div><div class="game-factory-area">${slots.map((slot, index) => renderFactorySlot(symbol, slot, index, cfg)).join("")}</div>${renderSectorLogicCard(symbol, models, {title:"Teste do setor"})}${renderSectionTotals(symbol, models)}</section>`;
+  }
+
+  // Strategy / logic helpers (identical to original)
+  function planRecipeFor(symbol, levelResolver) { const lvl = typeof levelResolver === "function" ? levelResolver(symbol) : null; return lvl ? recipeForLevel(symbol, lvl) : recipeFor(symbol); }
+  function logicalInputAmount(inp, producerSymbol) { return Number(inp.amount || 0) * masteryMultiplier(producerSymbol); }
+  function planInputAmount(inp, producerSymbol) { return logicalInputAmount(inp, producerSymbol); }
+  function recipeLevels(symbol) { return (RECIPES[symbol] || []).map(r => Number(r.level)).filter(Number.isFinite).sort((a, b) => a-b); }
+  function uniqList(values) { return [...new Set((values || []).filter(Boolean))]; }
+  function mergeLevelMaps(...maps) { const out = {}; for(const map of maps) { for(const [symbol, level] of Object.entries(map || {})) { const lvl = Number(level); if(Number.isFinite(lvl) && (!out[symbol] || lvl < out[symbol])) out[symbol] = lvl; } } return out; }
+  function mergeRateMaps(...maps) { const out = {}; for(const map of maps) { for(const [symbol, rate] of Object.entries(map || {})) { const val = Number(rate); if(Number.isFinite(val)) out[symbol] = Math.max(out[symbol] || 0, val); } } return out; }
+  function producedRatePerHour(symbol, recipe, count=1) { const effSec = effectiveSeconds(symbol, recipe); const out = n(recipe?.output); return (out !== null && effSec && effSec > 0) ? out*3600/effSec*Math.max(1, count || 1) : 0; }
+  function optimalUnitPlan(symbol, stack=[], levelResolver=null) { const unit = n(price(symbol)); const buyCost = unit === null ? null : grossBuyCost(unit); if(BASE_RESOURCES.has(symbol) || stack.includes(symbol)) return {cost:buyCost,buy:buyCost!==null?[symbol]:[],make:[],levels:{},rates:{},mode:"buy"}; const recipe = planRecipeFor(symbol, levelResolver); if(!recipe || !recipe.inputs?.length) return {cost:buyCost,buy:buyCost!==null?[symbol]:[],make:[],levels:{},rates:{},mode:"buy"}; let cycleCost = 0, buy = [], make = [], levels = {}, rates = {}; for(const inp of recipe.inputs) { const plan = optimalUnitPlan(inp.symbol, [...stack, symbol], levelResolver); if(plan.cost === null) { cycleCost = null; break; } cycleCost += plan.cost * logicalInputAmount(inp, symbol); buy.push(...plan.buy); make.push(...plan.make); levels = mergeLevelMaps(levels, plan.levels); rates = mergeRateMaps(rates, plan.rates); } const out = n(recipe.output) || 1; const prodCost = cycleCost === null ? null : cycleCost/out; if(prodCost !== null && (buyCost === null || prodCost < buyCost)) return {cost:prodCost,buy:uniqList(buy),make:uniqList([...make,symbol]),levels:mergeLevelMaps(levels,{[symbol]:Number(recipe.level)||defaultLevelFor(symbol)}),rates:mergeRateMaps(rates,{[symbol]:producedRatePerHour(symbol,recipe,1)}),mode:"make"}; return {cost:buyCost,buy:buyCost!==null?[symbol]:[],make:[],levels:{},rates:{},mode:"buy"}; }
+  function cheapestUnitPlan(symbol, stack=[], memo={}) { const key = `${symbol}|${stack.join(">")}`;  if(memo[key]) return memo[key]; const unit = n(price(symbol)); const buyCost = unit === null ? null : grossBuyCost(unit); if(BASE_RESOURCES.has(symbol) || stack.includes(symbol)) return memo[key] = {cost:buyCost,buy:buyCost!==null?[symbol]:[],make:[],levels:{},rates:{},mode:"buy"}; const recipes = RECIPES[symbol] || []; let best = null; for(const recipe of recipes) { if(!recipe?.inputs?.length) continue; const plan = productionUnitPlanForRecipe(symbol, recipe, [...stack, symbol], memo); if(plan.cost !== null && (!best || plan.cost < best.cost || (Math.abs(plan.cost-best.cost) < 1e-12 && (plan.rates?.[symbol] || 0) > (best.rates?.[symbol] || 0)))) best = plan; } if(best && (buyCost === null || best.cost < buyCost)) return memo[key] = {...best, mode:"make"}; return memo[key] = {cost:buyCost,buy:buyCost!==null?[symbol]:[],make:[],levels:{},rates:{},mode:"buy"}; }
+  function productionUnitPlanForRecipe(symbol, recipe, stack=[], memo={}) { let cycleCost = 0, buy = [], make = [], levels = {}, rates = {}; for(const inp of recipe.inputs || []) { const plan = cheapestUnitPlan(inp.symbol, stack, memo); if(plan.cost === null) return {cost:null,buy:[],make:[],levels:{},rates:{}}; cycleCost += plan.cost * logicalInputAmount(inp, symbol); buy.push(...plan.buy); make.push(...plan.make); levels = mergeLevelMaps(levels, plan.levels); rates = mergeRateMaps(rates, plan.rates); } const out = n(recipe.output) || 1; return {cost:cycleCost/out,buy:uniqList(buy),make:uniqList([...make,symbol]),levels:mergeLevelMaps(levels,{[symbol]:Number(recipe.level)||defaultLevelFor(symbol)}),rates:mergeRateMaps(rates,{[symbol]:producedRatePerHour(symbol,recipe,1)})}; }
+  function activeFactoryCountsForLogic() { if(calcScope !== "personal") return null; const counts = {}; try { for(const model of allCustomModelsForTree(state.activeTree)) counts[model.symbol] = (counts[model.symbol] || 0) + 1; } catch(e) { return null; } return counts; }
+  function maxFactorySlotsFor(symbol) { let best = 0; for(const block of Object.values(FACTORY_BLOCKS || {})) for(const cfg of block || []) if(cfg.symbol === symbol) best = Math.max(best, Number(cfg.max) || 0); for(const bp of BLUEPRINT_CONFIGS || []) for(const section of bp.sections || []) if(section.symbol === symbol) best = Math.max(best, Number(section.max) || 0); return best || null; }
+  function criticalPathSeconds(symbol, recipe, plan, stack=[]) { if(!recipe || stack.includes(symbol)) return 0; let upstream = 0; for(const inp of recipe.inputs || []) { if((plan.make || []).includes(inp.symbol)) { const lvl = (plan.levels || {})[inp.symbol] || defaultLevelFor(inp.symbol); const r = recipeForLevel(inp.symbol, lvl); upstream = Math.max(upstream, criticalPathSeconds(inp.symbol, r, plan, [...stack, symbol])); } } return (effectiveSeconds(symbol, recipe) || 0) + upstream; }
+  function logicalPlanDetails(symbol, recipe, plan, targetCount=1, availableCounts=null) {
+    const targetHr = producedRatePerHour(symbol, recipe, Math.max(1, targetCount || 1));
+    const flows = {}, boughtFlows = {};
+    const addFlow = (map, key, value) => { map[key] = (map[key] || 0) + value; };
+    function walk(producerSymbol, producerRecipe, outputDemandHr, stack=[]) {
+      if(!producerRecipe || stack.includes(producerSymbol)) return;
+      const out = n(producerRecipe.output) || 1;
+      for(const inp of producerRecipe.inputs || []) {
+        const demand = outputDemandHr * logicalInputAmount(inp, producerSymbol) / out;
+        if((plan.make || []).includes(inp.symbol)) { addFlow(flows, inp.symbol, demand); const lvl = (plan.levels || {})[inp.symbol] || defaultLevelFor(inp.symbol); walk(inp.symbol, recipeForLevel(inp.symbol, lvl), demand, [...stack, producerSymbol]); }
+        else addFlow(boughtFlows, inp.symbol, demand);
+      }
+    }
+    walk(symbol, recipe, targetHr, []);
+    let bottleneck = null, bottleneckRatio = 1, opportunityCostHr = 0;
+    const factories = [];
+    for(const [sym, demandHr] of Object.entries(flows)) {
+      const lvl = (plan.levels || {})[sym] || defaultLevelFor(sym);
+      const rec = recipeForLevel(sym, lvl);
+      const rate1 = producedRatePerHour(sym, rec, 1);
+      const required = rate1 > 0 ? demandHr/rate1 : Infinity;
+      const available = availableCounts && Object.prototype.hasOwnProperty.call(availableCounts, sym) ? Math.max(0, Number(availableCounts[sym]) || 0) : null;
+      const capacityHr = available === null ? null : rate1*available;
+      const ratio = available === null ? null : (demandHr > 0 ? capacityHr/demandHr : 1);
+      const maxSlots = maxFactorySlotsFor(sym);
+      if(ratio !== null && ratio < bottleneckRatio) { bottleneckRatio = ratio; bottleneck = {symbol:sym,ratio,capacityHr,demandHr,available,required}; }
+      const unit = n(price(sym)); const inputPlan = productionUnitPlanForRecipe(sym, rec, [], {}); const altProfitUnit = (unit !== null && inputPlan.cost !== null) ? netSellValue(unit) - inputPlan.cost : 0;
+      if(altProfitUnit > 0) opportunityCostHr += altProfitUnit * demandHr;
+      factories.push({symbol:sym,level:lvl,demandHr,ratePerFactoryHr:rate1,required,available,capacityHr,ratio,maxSlots,slotLimited:maxSlots!==null&&Number.isFinite(required)&&required>maxSlots});
+    }
+    const feasibleTargetHr = bottleneck && bottleneck.ratio !== null && bottleneck.ratio < 1 ? targetHr * bottleneck.ratio : targetHr;
+    const firstCycleSeconds = criticalPathSeconds(symbol, recipe, plan, []);
+    return {targetHr, feasibleTargetHr, factories, boughtFlows, bottleneck, opportunityCostHr, firstCycleSeconds};
+  }
+  function minimumProfitableFactoryPlan(symbol, activeCount=1, availableCounts=undefined) {
+    const sell = n(price(symbol)); if(sell === null) return {status:"missing",symbol};
+    const levels = recipeLevels(symbol); if(!levels.length) return {status:"missing",symbol};
+    if(!levels.some(level => Number(recipeForLevel(symbol, level)?.output || 0) > 0)) return {status:"inactive",symbol};
+    const counts = availableCounts === undefined ? activeFactoryCountsForLogic() : availableCounts;
+    let bestSeen = null;
+    for(const level of levels) {
+      const recipe = recipeForLevel(symbol, level); if(!recipe) continue;
+      const plan = productionUnitPlanForRecipe(symbol, recipe, [], {}); if(plan.cost === null) continue;
+      const net = netSellValue(sell); const profitUnit = net - plan.cost;
+      const prodHr = producedRatePerHour(symbol, recipe, Math.max(1, activeCount || 1));
+      const details = logicalPlanDetails(symbol, recipe, plan, Math.max(1, activeCount || 1), counts);
+      const feasibleProfitHr = profitUnit * details.feasibleTargetHr;
+      const profitHrEconomic = feasibleProfitHr - details.opportunityCostHr;
+      const ok = profitUnit > 0 && profitHrEconomic > 0;
+      const result = {status: ok ? "make" : "bad", symbol, level, recipe, plan, details, profitUnit, profitHr: feasibleProfitHr, profitHrEconomic, opportunityCostHr: details.opportunityCostHr, prodHr, feasibleProdHr: details.feasibleTargetHr, net};
+      if(!bestSeen || profitHrEconomic > bestSeen.profitHrEconomic) bestSeen = result;
+      if(ok) return result;
+    }
+    return bestSeen || {status:"bad",symbol,profitUnit:null,profitHr:null,profitHrEconomic:null};
+  }
+  function formatRouteItems(symbols, levels) { return uniqList(symbols).map(sym => `${sym}${levels && levels[sym] ? ` Lv${levels[sym]}+` : ""}`); }
+  function logicRouteText(result, symbol) { const levels = result.plan?.levels || {}; const buys = formatRouteItems((result.plan?.buy || []).filter(x => x !== symbol), null); const makes = formatRouteItems((result.plan?.make || []).filter(x => x !== symbol), levels); return [buys.length ? `Comprar ${buys.join(", ")}` : "", makes.length ? `Produzir ${makes.join(", ")}` : ""].filter(Boolean).join(" · ") || "Sem inputs intermediários"; }
+  function fFactoryNeed(v) { const x = Number(v); if(!Number.isFinite(x)) return "∞"; if(x > 0 && x < 0.01) return "<0.01"; return x.toLocaleString("en-US", {maximumFractionDigits: x >= 10 ? 1 : 2}); }
+  function logicCapacityText(result) { const factories = result.details?.factories || []; if(!factories.length) return "Sem factories intermediárias necessárias"; return factories.slice(0, 5).map(f => `${f.symbol} Lv${f.level}: precisa ${fFactoryNeed(f.required)} factory(s)${f.available !== null ? ` / ${f.available} ativa(s)` : ""}${f.slotLimited ? " ⚠ acima do limite" : ""}`).join(" · "); }
+  function logicTimingText(result) { const d = result.details || {}; const bottleneck = d.bottleneck ? ` · Gargalo: ${d.bottleneck.symbol} (${Math.max(0, d.bottleneck.ratio*100).toFixed(0)}% da demanda)` : ""; return `Throughput real: ${fVol(result.feasibleProdHr ?? d.feasibleTargetHr)} un/h · Primeiro ciclo da cadeia: ${fTime(d.firstCycleSeconds)}${bottleneck}`; }
+  function logicProfitText(result) { const opp = result.opportunityCostHr || 0; return `Profit direto: ${fCoinUsdHr(result.profitHr)} · Após oportunidade: ${fCoinUsdHr(result.profitHrEconomic)}${opp > 0 ? ` · Oportunidade: ${fCoin(opp)} COIN/h` : ""}`; }
+  function renderSectorLogicCard(symbol, models=[], opts={}) {
+    const active = (models || []).length || Number(opts.activeCount) || 0;
+    const title = opts.title || "Teste do setor";
+    if(!active) return `<div class="special-logic-card"><h4>${esc(title)} ${infoTip("Ative máquinas neste setor para calcular o menor nível lucrativo com o teste lógico completo.")}</h4><p>Ative ao menos uma máquina para calcular.</p><span class="logic-notice">${esc(LOGIC_NOTICE)}</span></div>`;
+    const result = minimumProfitableFactoryPlan(symbol, active, opts.availableCounts);
+    if(result.status === "inactive") return `<div class="special-logic-card"><h4>${esc(title)}</h4><p>Geração atual zerada; teste lógico desativado para este setor.</p></div>`;
+    if(result.status === "missing" || !result.plan) return `<div class="special-logic-card"><h4>${esc(title)}</h4><p>Atualize os preços para concluir o teste.</p></div>`;
+    const hasProfit = result.status === "make";
+    const action = hasProfit ? `Compensa produzir ${symbol} com máquinas Lv ${result.level}+. ` : `Não compensa produzir ${symbol} no teste completo com os preços/bonuses atuais. `;
+    const route = logicRouteText(result, symbol);
+    return `<div class="special-logic-card"><h4>${esc(title)}</h4><p><strong class="${hasProfit ? "make" : "bad"}">${esc(action)}</strong></p><div class="logic-list"><span class="route-line">${esc(route)} para fazer ${esc(symbol)}.</span><span class="muted-line">${esc(logicTimingText(result))}</span><span class="muted-line">${esc(logicCapacityText(result))}</span><span class="muted-line">${logicProfitText(result)}</span></div><span class="logic-notice">${esc(LOGIC_NOTICE)}</span></div>`;
+  }
+  // renderCustom stub — tab-custom was removed; orphaned factory-slot helpers call this but are never invoked from UI
+  function renderCustom() { /* no-op: Personalização Individual tab removed */ }
+
+  // ── Refresh / API ─────────────────────────────────────────────────────────────
+  async function fetchMarketPrices(force) {
+    const response = await fetch("./api/prices" + (force ? "?force=1" : ""));
+    if (!response.headers.get("content-type")?.includes("application/json")) {
+      throw new Error("Use o servidor Node.js local para consultar as pools históricas.");
+    }
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || "HTTP " + response.status);
+    return data;
+  }
+
+  async function refresh(force=false) {
+    const btn = $("refreshBtn");
+    btn.disabled = true;
+    setStatus("warn", "Carregando preços");
+    try {
+      const json = LIVE_MARKET ? await fetchMarketPrices(force) : window.CW_DEMO_PRICES;
+      if (LIVE_MARKET) $("dataNotice").textContent = "Mercado experimental · pools e regras históricas da Beta 2.7";
+      state.api = json;
+      state.prices = json.prices || {};
+      const counts = json.counts;
+      $("coinUsd").textContent = fUsd(json.coinUsd);
+      $("lastUpdate").textContent = json.updatedAt ? new Date(json.updatedAt).toLocaleTimeString("pt-BR") : "—";
+      $("okCount").textContent = counts.ok + "/" + counts.total;
+      $("sourcePrice").textContent = json.sourcePrice || "—";
+      $("diagnostic").textContent = JSON.stringify({ fonte: json.sourcePrice, counts, missing: json.missing, diagnostics: json.diagnostics, stale: !!json.stale, error: json.error }, null, 2);
+      if (json.stale) setStatus("warn", "Preços anteriores");
+      else if (counts.missing) setStatus("warn", counts.missing + " sem preço");
+      else setStatus("ok", LIVE_MARKET ? "Preços atualizados" : "Cenário carregado");
+      try {
+        render(); if(window.CW_ADVANCED?.renderAll) window.CW_ADVANCED.renderAll();
+      } catch (renderError) {
+        setStatus("err", "Preços atualizados; erro na tela");
+        $("diagnostic").textContent = renderError.message;
+      }
+    } catch (error) {
+      setStatus("err", "Preços indisponíveis");
+      $("dataNotice").textContent = error.message;
+      const demoLink = document.createElement("a");
+      demoLink.href = "./";
+      demoLink.textContent = "Abrir demonstração";
+      $("dataNotice").append(" · ", demoLink);
+      $("diagnostic").textContent = error.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ── Profile helpers ───────────────────────────────────────────────────────────
+  function profileSymbol(value)  { return String(value || "").trim().toUpperCase(); }
+  function profileClone(obj)     { return JSON.parse(JSON.stringify(obj || {})); }
+  // applyImportedFactoriesToPersonal, applyImportedAccount, importAccountId removed (account import removed)
+
+  // Strategy functions removed (strategy panel removed)
+  // pickFactorySlotsForBlock, clonePersonalBlock, personalProfileBlocks, saveAllSettings removed (personal block helpers removed)
+
+  // ── Profile save/load ─────────────────────────────────────────────────────────
+  function loadProfiles() {
+    let stored;
+    try { stored = JSON.parse(localStorage.getItem(CONFIG.profileKey) || "{}"); } catch { stored = {}; }
+    return Object.assign(Object.create(null), stored);
+  }
+  function saveProfiles(profiles) { localStorage.setItem(CONFIG.profileKey, JSON.stringify(profiles)); }
+  function matrixProfileConfig() { return loadObject(CONFIG.matrixConfigKey); }
+  function saveMatrixProfileConfig(next) { saveObject(CONFIG.matrixConfigKey, profileClone(next)); }
+  function profilePayload() {
+    return {
+      version: CONFIG.profileVersion,
+      savedAt: Date.now(),
+      levels:   profileClone(state.levels),
+      workersPct: profileClone(state.boosts),
+      boosts:   profileClone(state.boosts),
+      mastery:  profileClone(state.mastery),
+      workshop: profileClone(state.workshop),
+      factoryCount: profileClone(state.factoryCount || {}),
+      watchlist: profileClone(state.watchlist),
+      economy:  profileClone(advancedEconomy()),
+      factoryMatrix: profileClone(matrixProfileConfig()),
+      matrixConfig: profileClone(matrixProfileConfig()),
+      doubleBoosts: { global: !!state.globalDouble, earthToken: !!state.earthTokenDouble },
+      globalDouble: state.globalDouble,
+      earthDouble:  false,
+      earthTokenDouble: state.earthTokenDouble,
+      waterDouble:  false,
+      fireDouble:   false
+    };
+  }
+  function refreshProfileSelect(selected="") { const sel = $("profileSelect"); if(!sel) return; const profiles = loadProfiles(); const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b)); sel.innerHTML = names.length ? names.map(name => `<option value="${esc(name)}" ${name===selected?"selected":""}>${esc(name)}</option>`).join("") : `<option value="">sem perfis</option>`; }
+  function setActiveProfileName(name) {
+    const clean = (name || "").trim();
+    if(clean) localStorage.setItem(CONFIG.activeProfileKey, clean);
+    else localStorage.removeItem(CONFIG.activeProfileKey);
+    const el = $("activeProfileLabel"); if(el) el.textContent = clean || "nenhum";
+  }
+  function saveCurrentProfile() { const input = $("profileName"); const name = (input?.value || "").trim(); if(!name) { alert("Digite um nome para o perfil."); return; } const profiles = loadProfiles(); profiles[name] = profilePayload(); saveProfiles(profiles); refreshProfileSelect(name); setActiveProfileName(name); setStatus("ok", `Perfil salvo: ${name}`); }
+  function applyProfile(profile) {
+    if(profile.levels)        { state.levels = JSON.parse(JSON.stringify(profile.levels)); saveLevels(); }
+    if(profile.workersPct || profile.boosts) { state.boosts = profileClone(profile.workersPct || profile.boosts); saveBoosts(); }
+    if(profile.mastery)       { state.mastery = JSON.parse(JSON.stringify(profile.mastery)); saveMastery(); }
+    if(profile.workshop)      { state.workshop = JSON.parse(JSON.stringify(profile.workshop)); saveWorkshop(); }
+    if(profile.factoryCount)  { state.factoryCount = profileClone(profile.factoryCount); saveObject(CONFIG.factoryCountKey, state.factoryCount); }
+    if(profile.watchlist)     { state.watchlist = profileClone(profile.watchlist); saveWatchlist(); }
+    if(profile.economy)       { saveAdvancedEconomy(profile.economy); renderGlobalEconomyPanel(); }
+    if(profile.factoryMatrix || profile.matrixConfig || profile.matrix) { saveMatrixProfileConfig(profile.factoryMatrix || profile.matrixConfig || profile.matrix); }
+    if(profile.doubleBoosts && typeof profile.doubleBoosts === "object") {
+      state.globalDouble = !!profile.doubleBoosts.global;
+      state.earthTokenDouble = !!profile.doubleBoosts.earthToken;
+      state.earthDouble = false;
+      state.waterDouble = false;
+      state.fireDouble = false;
+      saveDoubleBoosts();
+    } else {
+      if(typeof profile.globalDouble === "boolean") state.globalDouble = profile.globalDouble;
+      if(typeof profile.earthTokenDouble === "boolean") state.earthTokenDouble = profile.earthTokenDouble;
+      state.earthDouble = false;
+      state.waterDouble = false;
+      state.fireDouble = false;
+      saveDoubleBoosts();
+    }
+    render();
+    if(window.CW_ADVANCED?.renderAll) window.CW_ADVANCED.renderAll();
+    setStatus("ok", "Perfil carregado");
+  }
+  function loadSelectedProfile() { const name = $("profileSelect")?.value; if(!name) { alert("Nenhum perfil selecionado."); return; } const profile = loadProfiles()[name]; if(!profile) { alert("Perfil não encontrado."); refreshProfileSelect(); return; } applyProfile(profile); if($("profileName")) $("profileName").value = name; setActiveProfileName(name); setStatus("ok", `Perfil carregado: ${name}`); }
+  function deleteSelectedProfile() { const name = $("profileSelect")?.value; if(!name) { alert("Nenhum perfil selecionado."); return; } if(!confirm(`Excluir perfil ${name}?`)) return; const profiles = loadProfiles(); delete profiles[name]; saveProfiles(profiles); refreshProfileSelect(); if(localStorage.getItem(CONFIG.activeProfileKey) === name) setActiveProfileName(""); setStatus("warn", `Perfil excluído: ${name}`); }
+  function resetSettings() {
+    state.levels = {}; state.boosts = {}; state.mastery = {}; state.workshop = {};
+    state.watchlist = {}; state.factoryCount = {};
+    state.globalDouble = false; state.earthDouble = false; state.earthTokenDouble = false; state.waterDouble = false; state.fireDouble = false;
+    saveLevels(); saveBoosts(); saveMastery(); saveWorkshop(); saveWatchlist(); saveDoubleBoosts();
+    localStorage.removeItem(CONFIG.factoryCountKey);
+    localStorage.removeItem(CONFIG.matrixConfigKey);
+    state.personal = {factorySlots:{},specialSlots:{},specialSelections:{},blueprintSlots:{},blueprintSelection:"oxygen",notes:"",mastery:{},workshop:{},blocks:{},accountId:"",imported:{},history:{},strategy:null};
+    savePersonal();
+    setActiveProfileName("");
+    render();
+    if(window.CW_ADVANCED?.renderAll) window.CW_ADVANCED.renderAll();
+    setStatus("ok","Dados resetados");
+  }
+
+  // ── Init ──────────────────────────────────────────────────────────────────────
+  function init() {
+    localStorage.removeItem("craftworld.local.masteryMode.v1");
+    setupTabs();
+    renderGlobalEconomyPanel();
+    bindGlobalEconomyPanel();
+    setActiveProfileName(localStorage.getItem(CONFIG.activeProfileKey) || "");
+    render();
+    refreshProfileSelect(localStorage.getItem(CONFIG.activeProfileKey) || "");
+    if(state.timer) clearInterval(state.timer);
+    $("refreshBtn").hidden = !LIVE_MARKET;
+    $("lastUpdateStatus").hidden = !LIVE_MARKET;
+    if (LIVE_MARKET) {
+      $("dataNotice").textContent = "Mercado experimental · pools e regras históricas da Beta 2.7";
+      state.timer = setInterval(() => refresh(false), CONFIG.refreshMs);
+    }
+    saveDoubleBoosts();
+    $("refreshBtn").onclick = () => refresh(true);
+    $("toggleDiagBtn").onclick = () => $("diagPanel").classList.toggle("hidden");
+    $("resetSettingsBtn").onclick = resetSettings;
+    const rerenderAfterBoostChange = () => { saveDoubleBoosts(); render(); if(window.CW_ADVANCED?.renderAll) window.CW_ADVANCED.renderAll(); };
+    $("globalDoubleBoost").onchange = e => { state.globalDouble = e.target.checked; rerenderAfterBoostChange(); };
+    $("saveProfileBtn").onclick   = saveCurrentProfile;
+    $("loadProfileBtn").onclick   = loadSelectedProfile;
+    $("deleteProfileBtn").onclick = deleteSelectedProfile;
+
+    // Expose globals for advanced.js
+    window.CW_REFRESH   = () => refresh(true);
+    window.CW_RECIPES   = RECIPES;
+    window.CW_LEVELS    = state.levels;
+    window.CW_BOOSTS    = state.boosts;
+    window.CW_MASTERY   = state.mastery;
+    window.CW_WORKSHOP  = state.workshop;
+    window.CW_PERSONAL  = state.personal;
+    window.CW_PROFILES  = loadProfiles;
+    window.CW_TEST_HOOKS = {
+      state, withCalcScope,
+      minimumProfitableFactoryPlan, logicalPlanDetails, productionUnitPlanForRecipe,
+      rowModelFromRecipe, recipeForLevel, producedRatePerHour,
+      masteryLevel, workshopStars, customBoostPct, currentDoubleBoostActive, currentEarthTokenDouble,
+      renderGlobalEconomyPanel, render,
+      upgradeRequirements
+    };
+    refresh(false);
+  }
+
+  if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+  </script>
+  <script src="./advanced.js" defer></script>
+</body>
+</html>
